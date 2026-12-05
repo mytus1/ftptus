@@ -10,7 +10,9 @@ DESIGN.md is the UI spec.
 
 ## Current work
 Where things stand (2026-12-06), for picking up on another machine:
-- **1.0.0 is released** (2026-12-06, tag `v1.0.0` at 49b2534):
+- **1.0.0 is released** (2026-12-06, tag `v1.0.0` at 245e6d4; first
+  tagged at 49b2534, moved the same hour so the packages carry docs that
+  call macOS released, not a preview):
   <https://github.com/mytus1/ftptus/releases/tag/v1.0.0> carries the Arch
   package (GitHub names it `ftptus-1.1.0.0-1-any.pkg.tar.zst`; `:` isn't
   allowed) and `FTPtus-1.0.0-macOS-arm64.zip`. The zip was **built on

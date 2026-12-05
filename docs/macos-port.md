@@ -307,7 +307,9 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
-- **2026-12-06, 1.0.0 released (Linux):** tag `v1.0.0` at 49b2534, with
+- **2026-12-06, 1.0.0 released (Linux):** tag `v1.0.0` at 245e6d4 (moved
+  from 49b2534 the same hour: the user wanted macOS presented as released,
+  not a preview, in the README, guide and metainfo, and both files rebuilt), with
   the Arch package and `FTPtus-1.0.0-macOS-arm64.zip`, both built from that
   commit on Linux (Linux package: 1,362 tests pass, namcap only the known
   warnings; zip: 46 Mach-O files arm64, signatures match, 57 MB). The user
