@@ -1,0 +1,11 @@
+#!/bin/sh
+# Launcher for FTPtus.  Runs the package from wherever this script
+# lives, so the repository can sit anywhere.
+set -eu
+# Resolve symlinks first: install.sh links this script into ~/.local/bin, and
+# dirname of the link would point there instead of at the repository.
+self=$(readlink -f -- "$0")
+here=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd)
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" export PYTHONPATH
+# -P: never import modules from the current folder (a planted file could run).
+exec python3 -P -m ftptus "$@"

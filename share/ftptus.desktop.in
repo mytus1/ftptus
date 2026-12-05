@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=FTPtus
+GenericName=File Transfer Client
+Comment=Browse SFTP, FTPS and FTP servers; download and upload at full line speed
+Exec=@EXEC@
+Icon=ftptus
+Terminal=false
+Categories=Network;FileTransfer;Qt;
+Keywords=sftp;ftp;ftps;download;upload;lftp;
+StartupNotify=true
+SingleMainWindow=true

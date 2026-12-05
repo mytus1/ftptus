@@ -1,0 +1,28 @@
+__pycache__/
+*.py[cod]
+.venv/
+# build outputs
+build/
+dist/
+*.egg-info/
+# makepkg (run from packaging/arch/)
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.tar.gz
+packaging/arch/*.pkg.tar.*
+packaging/arch/*.log
+
+# Temporary git worktrees made by Claude Code sub-agents
+.claude/worktrees/
+
+# Portable copies of the repository (git bundle)
+*.bundle
+
+# Personal words for tools/privacy_check.py (never committed)
+.privacy-words
+
+# macOS bundle build (packaging/macos/build.py): downloads, work folder, result
+packaging/macos/cache/
+packaging/macos/build/
+packaging/macos/dist/
+.DS_Store

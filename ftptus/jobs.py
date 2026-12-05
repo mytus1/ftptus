@@ -1,0 +1,3482 @@
+"""Transfer queue: job model, lftp process control, and the move phase.
+
+Downloads and uploads share one queue, one scheduler and the same limits
+(Settings.concurrent_jobs); Job.direction says which way a job goes.
+
+Remote names are untrusted (whoever put the files on the server chose them).  The rules here:
+  - a job's local name is one checked path component (validation), and lftp
+    is always told the exact local target, never left to derive it;
+  - nothing in a download, a staging folder or a resume-state backup is ever
+    followed through a symbolic link: links are skipped, not copied, read or
+    written through;
+  - lftp's script (with the password) only ever goes to lftp's stdin.
+
+Local names are untrusted as well when uploading (files on this computer may
+have been named by anyone): the item's own name and every name inside an uploaded
+folder must pass the same checks, a link is never uploaded (nor anything it
+points to), and only plain files and folders are sent.  Uploads never use the
+staging folder, the move phase or the resume-state copies: lftp reads the
+source where it is and the server keeps the partial upload.
+"""
+from __future__ import annotations
+
+import datetime
+import errno
+import json
+import logging
+import math
+import os
+import posixpath
+import queue
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+import uuid
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import TypeVar
+
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+
+from . import certs, lftp
+from .config import PROTOCOLS, STAGING_FSTYPES, Settings
+from .fsinfo import (
+    HEADROOM, free_bytes, fstype, mount_point, needs_staging, read_only, same_filesystem,
+)
+from .naming import Clash, find_clashes, fold_key, free_name
+from .paths import (
+    LEGACY_LOG_DIR,
+    LOG_DIR,
+    QUEUE_FILE,
+    RESUME_DIR,
+    ensure_dirs,
+    fsync_dir,
+    write_private_file,
+)
+from .paths import SCRIPT_DIR as LEGACY_SCRIPT_DIR
+from .places import missing_drive
+from .progress import (
+    RateMeter,
+    UploadMeter,
+    count_ftp_connections,
+    count_ssh_children,
+    scan_payload,
+)
+from .validation import (
+    has_control_chars, has_direction_override, is_anonymous, is_safe_remote_name, is_safe_remote_path,
+)
+
+if sys.platform == "darwin":
+    # fsync doesn't flush a Mac drive's own cache; F_FULLFSYNC does (item 14).
+    from .macos.durable import sync_data, sync_file  # noqa: F401
+    from .macos.durable import sync_dir as fsync_dir  # noqa: F811
+else:
+    def sync_data(fd: int) -> None:
+        """The periodic sync while a big file is moved (keeps the last one short)."""
+        os.fdatasync(fd)
+
+    def sync_file(fd: int) -> None:
+        """The final sync of a moved file, before its staged copy is deleted."""
+        os.fsync(fd)
+
+
+log = logging.getLogger(__name__)
+
+POLL_MS = 1000
+SAVE_DELAY_MS = 300                   # queue saves within this window are coalesced
+BIG_TREE_FILES = 2000                 # downloads with more files than this ...
+BIG_TREE_SCAN_S = 4.0                 # ... are measured every few seconds, not every second
+MOVE_CHUNK = 8 * 1024 * 1024
+MOVE_PROGRESS_S = 0.25                # at most ~4 move-progress signals a second
+LOG_TAIL_BYTES = 64 * 1024            # how much of a log a failure message reads
+LOG_MAX_AGE = 30 * 24 * 3600          # job logs older than this are pruned at startup
+LOG_MAX_BYTES = 16 * 1024 * 1024      # a running job's log is trimmed past this ...
+LOG_KEEP_BYTES = 4 * 1024 * 1024      # ... to its last few MB
+
+UNSAFE_NAME = lftp.UNSAFE_NAME        # "This item's name can't be downloaded safely."
+LFTP_MISSING = "lftp is not installed."   # messages.install_lftp_advice() says how to get it
+# The destination's drive is mounted read-only: found before anything is
+# downloaded (it used to fail only at the move, after the whole download).
+READ_ONLY_DRIVE = "The destination drive is read-only."
+
+# Why an upload didn't start or stopped, as the job's error (messages.py turns
+# them into plain words).  None of them contains a name.
+UNSAFE_UPLOAD_NAME = lftp.UNSAFE_UPLOAD_NAME   # "This item's name can't be uploaded safely."
+UPLOAD_UNSAFE_INSIDE = "Something inside this folder has a name that can't be uploaded safely: "
+UPLOAD_MISSING = "The item to upload is no longer on this computer."
+UPLOAD_LINK = "The item to upload is a link to something else, so it wasn't uploaded."
+UPLOAD_NOT_PLAIN = "The item to upload isn't a plain file or folder, so it wasn't uploaded."
+UPLOAD_TAKEN = "Something with the same name is already on the server, so nothing was replaced."
+UPLOAD_SIZE_DIFFERS = ("The server said the upload was complete, but the file it has "
+                       "isn't the same size as the one sent.")
+SHORT_RETRIES = 2          # times the rest is sent again when the server has less
+# lftp's words when the source grew while it was read, and when `put -c`
+# finds the server already has as much as this computer (lftp 4.9.3, measured).
+_LFTP_GREW = "file size increased during transfer"
+
+# ---- start at a set time --------------------------------------------------
+# While a set time is still to come (Settings.scheduled_start), nothing new
+# starts and every waiting job's waiting_reason says when it will:
+# "Starts at 23:00", "Starts tomorrow at 07:30".  The window recognises the
+# words by this beginning.
+STARTS = "Starts "
+
+
+def start_words(when: float, now: float) -> str:
+    """When a set time is, as a person says it after "Starts": 'at 23:00'
+    (today), 'tomorrow at 07:30', 'on 30 Nov at 07:30' (further off), on
+    this computer's clock and in the 24-hour times the app uses everywhere
+    (humanize.friendly_date).  '' if `when` can't be a time."""
+    try:
+        moment = datetime.datetime.fromtimestamp(when)
+        today = datetime.datetime.fromtimestamp(now).date()
+    except (OverflowError, OSError, ValueError, TypeError):
+        return ""
+    days = (moment.date() - today).days
+    clock = f"{moment:%H:%M}"
+    if days <= 0:
+        return f"at {clock}"
+    if days == 1:
+        return f"tomorrow at {clock}"
+    if moment.year == today.year:
+        return f"on {moment.day} {moment:%b} at {clock}"
+    return f"on {moment.day} {moment:%b %Y} at {clock}"
+
+
+def scheduled_reason(when: float, now: float) -> str:
+    """A waiting job's waiting_reason while the set time `when` is still to
+    come: 'Starts at 23:00', 'Starts tomorrow at 07:30'."""
+    words = start_words(when, now)
+    return STARTS + (words or "later")
+
+
+def is_scheduled_reason(reason: str) -> bool:
+    """True for a waiting_reason that means "waits for the set time"."""
+    return reason.startswith(STARTS)
+
+
+# ---- the order of the queue -------------------------------------------------
+# JobManager.jobs is the queue: waiting transfers start from the top of it,
+# downloads and uploads alike, and the Transfers list shows it in this order.
+# The person can change it (JobManager.move / move_before).  These two work
+# out a new order without changing anything, so the list can also ask "would
+# this move anything?" (to enable its menu items) about the rows it shows.
+MOVES = ("top", "up", "down", "bottom")
+_T = TypeVar("_T")
+
+
+def _same(x):
+    return x
+
+
+def _chosen_set(chosen) -> set:
+    return {chosen} if isinstance(chosen, str) else set(chosen)
+
+
+def moved_order(order: Sequence[_T], chosen: Iterable[str], where: str,
+                key: Callable[[_T], str] = _same) -> list[_T]:
+    """`order` with the `chosen` items (by key: a job's id) moved as one
+    block, keeping their order: to the "top", one place "up", one place
+    "down" or to the "bottom".  "up" and "down" move the block past the
+    neighbouring item and stop at the ends; a block with gaps closes up
+    first, starting one place above its first item ("up") or ending one
+    place below its last one ("down").  Keys not in `order` are ignored, and
+    `order` itself is never changed."""
+    if where not in MOVES:
+        raise ValueError(f"unknown move {where!r}")
+    picked = _chosen_set(chosen)
+    at_ = [i for i, x in enumerate(order) if key(x) in picked]
+    if not at_:
+        return list(order)
+    block = [order[i] for i in at_]
+    rest = [x for x in order if key(x) not in picked]
+    if where == "top":
+        return block + rest
+    if where == "bottom":
+        return rest + block
+    if where == "up":
+        spot = max(0, at_[0] - 1)                      # none chosen before the first
+    else:
+        spot = min(len(rest), at_[-1] - len(block) + 2)
+    return rest[:spot] + block + rest[spot:]
+
+
+def moved_before(order: Sequence[_T], chosen: Iterable[str], target: str | None,
+                 key: Callable[[_T], str] = _same) -> list[_T]:
+    """`order` with the `chosen` items moved as one block (keeping their
+    order) to just before the item whose key is `target`, or to the end when
+    `target` is None: a drop between two rows.  Dropped on one of its own
+    items, the block goes where that item is (before the next item that
+    isn't moving), so dropping a block in place changes nothing.  An unknown
+    target changes nothing either; unknown chosen keys are ignored."""
+    picked = _chosen_set(chosen)
+    block = [x for x in order if key(x) in picked]
+    if not block:
+        return list(order)
+    rest = [x for x in order if key(x) not in picked]
+    if target is not None:
+        found = next((i for i, x in enumerate(order) if key(x) == target), -1)
+        if found < 0:
+            return list(order)
+        if target in picked:
+            target = next((key(x) for x in order[found + 1:] if key(x) not in picked), None)
+    spot = len(rest) if target is None else next(
+        i for i, x in enumerate(rest) if key(x) == target)
+    return rest[:spot] + block + rest[spot:]
+
+
+_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_NOFOLLOW_READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+
+
+class Phase(StrEnum):
+    QUEUED = "Queued"
+    SIZING = "Measuring"
+    DOWNLOADING = "Downloading"
+    # A running transfer in either direction is DOWNLOADING; TRANSFERRING is
+    # the same member under a name that reads right for uploads
+    # (Phase.TRANSFERRING is Phase.DOWNLOADING).  The window shows
+    # "Uploading" for a job whose direction is "upload".
+    TRANSFERRING = "Downloading"
+    MOVING = "Moving"
+    DONE = "Done"
+    FAILED = "Failed"
+    PAUSED = "Paused"
+    CANCELLED = "Cancelled"
+
+    @property
+    def is_terminal(self) -> bool:
+        return self in (Phase.DONE, Phase.FAILED, Phase.CANCELLED)
+
+    @property
+    def is_active(self) -> bool:
+        return self in (Phase.DOWNLOADING, Phase.MOVING)
+
+
+_PERSISTED = (
+    "id", "name", "remote_path", "local_name", "is_dir", "destination", "use_staging",
+    "staging_root", "phase", "total_bytes", "done_bytes", "segments",
+    "parallel", "created_at", "error", "log_path",
+    "direction", "local_source", "overwrite",
+    "protocol", "host", "port", "user", "note",
+)
+
+# How from_dict checks what a saved queue says (the file is the app's own,
+# but a damaged or hand-edited one must not stop the app from starting).
+_STR_FIELDS = ("id", "name", "remote_path", "local_name", "destination", "staging_root",
+               "error", "log_path", "direction", "local_source", "protocol", "host", "user",
+               "note")
+_COUNT_FIELDS = ("total_bytes", "done_bytes", "segments", "parallel", "port")
+_BOOL_FIELDS = ("is_dir", "use_staging", "overwrite")
+
+# Which way a job goes (Job.direction).
+DIRECTIONS = ("download", "upload")
+
+
+@dataclass
+class Job:
+    name: str                  # what the window shows
+    remote_path: str
+    is_dir: bool
+    destination: str
+    segments: int = 16
+    parallel: int = 2
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    phase: Phase = Phase.QUEUED
+    total_bytes: int = 0
+    done_bytes: int = 0
+    use_staging: bool = False
+    staging_root: str = ""
+    error: str = ""
+    log_path: str = ""
+    created_at: float = field(default_factory=time.time)
+    # The file or folder name the download gets on this computer.  Defaults to
+    # the last component of remote_path.  Must pass
+    # validation.is_safe_remote_name, or the job fails without starting.
+    local_name: str = ""
+    # Which way the job goes.  "download": server -> this computer, from
+    # remote_path into destination/local_name (as above).  "upload": this
+    # computer -> server, from local_source to remote_path (the full path it
+    # gets on the server, after any "Keep both" renaming); destination then
+    # holds the server folder it goes into, for the list to show.
+    direction: str = "download"     # one of DIRECTIONS
+    local_source: str = ""          # uploads: the file or folder sent (absolute path)
+    overwrite: bool = False         # uploads: replace what is already at remote_path
+    # The server the job belongs to, as Settings had it when it was queued.
+    # It only ever starts while Settings point at that same server
+    # (JobManager._start_due), with that server's password.
+    protocol: str = ""
+    host: str = ""
+    port: int = 0
+    user: str = ""
+    # Something the person should know about how it went (plain words, for
+    # the Details view), e.g. names inside a download that had to be changed.
+    note: str = ""
+
+    # runtime only
+    speed: float = 0.0
+    eta: float | None = None
+    connections: int = 0
+    move_total: int = 0
+    move_done: int = 0
+    waiting_reason: str = ""   # e.g. "Waiting for Media to be plugged in"
+
+    def __post_init__(self) -> None:
+        if not self.local_name:
+            self.local_name = posixpath.basename(self.remote_path.rstrip("/"))
+
+    # ---- derived paths ----------------------------------------------
+    @property
+    def has_safe_local_name(self) -> bool:
+        return is_safe_remote_name(self.local_name)
+
+    @property
+    def _payload_name(self) -> str:
+        # An unsafe name (e.g. ".." or "sub/..") never becomes a path.  Such a
+        # job fails before lftp starts; until then its paths point at a name
+        # that can't exist, so nothing outside the destination is ever
+        # measured, moved or cleaned up on its behalf.
+        return self.local_name if self.has_safe_local_name else f".invalid-name-{self.id}"
+
+    @property
+    def work_dir(self) -> Path:
+        """Where lftp writes: the staging area, or straight to the target."""
+        if self.use_staging and self.staging_root:
+            return Path(self.staging_root) / self.id
+        return Path(self.destination)
+
+    @property
+    def staged_payload(self) -> Path:
+        return self.work_dir / self._payload_name
+
+    @property
+    def final_payload(self) -> Path:
+        return Path(self.destination) / self._payload_name
+
+    @property
+    def resume_dir(self) -> Path:
+        """App-owned folder for copies of this job's lftp resume state."""
+        return RESUME_DIR / self.id
+
+    @property
+    def percent(self) -> float | None:
+        if self.phase is Phase.DONE:
+            return 100.0
+        if self.phase is Phase.MOVING:
+            if self.move_total <= 0:
+                return None
+            return min(100.0, self.move_done / self.move_total * 100.0)
+        if self.total_bytes <= 0:
+            return None
+        return min(100.0, self.done_bytes / self.total_bytes * 100.0)
+
+    @property
+    def destination_label(self) -> str:
+        return self.destination
+
+    @property
+    def is_upload(self) -> bool:
+        return self.direction == "upload"
+
+    @property
+    def server_key(self) -> tuple[str, str, str, str]:
+        return server_key(self.protocol, self.host, self.port, self.user)
+
+    def set_server(self, settings) -> None:
+        """Belong to the server `settings` point at."""
+        self.protocol, self.host = settings.protocol, settings.host
+        self.port, self.user = settings.port, settings.user
+
+    # ---- persistence -------------------------------------------------
+    def to_dict(self) -> dict:
+        # Built field by field: dataclasses.asdict deep-copies every job and
+        # dominated the cost of saving a long queue.
+        data = {k: getattr(self, k) for k in _PERSISTED}
+        data["phase"] = str(self.phase)
+        return data
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "Job":
+        """A job from a saved queue entry.  Every field is checked: a value of
+        the wrong type is dropped (the default is used), and ValueError is
+        raised for an entry that can't be a job at all (no remote path or
+        destination, an upload whose names aren't safe)."""
+        if not isinstance(raw, dict):
+            raise ValueError("a queue entry isn't an object")
+        data: dict = {}
+        for key in _STR_FIELDS:
+            if isinstance(raw.get(key), str):
+                data[key] = raw[key]
+        for key in _COUNT_FIELDS:
+            value = raw.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                data[key] = value
+        for key in _BOOL_FIELDS:
+            if isinstance(raw.get(key), bool):     # so overwrite is only ever saved True
+                data[key] = raw[key]
+        created = raw.get("created_at")
+        if isinstance(created, (int, float)) and not isinstance(created, bool):
+            data["created_at"] = float(created)
+        if "remote_path" not in data or "destination" not in data or "is_dir" not in data:
+            raise ValueError("a queue entry has no remote path, destination or kind")
+        data.setdefault("name", posixpath.basename(data["remote_path"].rstrip("/"))
+                        or data["remote_path"])
+        for key in ("segments", "parallel"):
+            if data.get(key, 1) < 1:
+                data.pop(key)
+        if data.get("port", 0) > 65535:
+            data.pop("port")
+        if data.get("protocol", "") not in ("", *PROTOCOLS):
+            raise ValueError("a queue entry names a connection type this app doesn't know")
+        try:
+            phase = Phase(raw.get("phase", Phase.QUEUED))
+        except (ValueError, TypeError):
+            phase = Phase.QUEUED
+        # Anything that was mid-flight when the app closed comes back paused.
+        if not phase.is_terminal:
+            phase = Phase.PAUSED
+        data["phase"] = phase
+        if data.get("direction") not in DIRECTIONS:
+            data["direction"] = "download"      # older queues held downloads only
+        # The id names a staging folder, a log and a backup folder.
+        if not _ID.match(data.get("id", "")):
+            data.pop("id", None)
+        if data["direction"] == "upload":
+            if not upload_names_ok(data.get("local_source", ""), data["remote_path"]):
+                raise ValueError("an upload in the queue has a name that can't be used")
+        else:
+            data.pop("local_source", None)
+            data.pop("overwrite", None)
+        return cls(**data)
+
+
+def _job_id(job: Job) -> str:
+    return job.id
+
+
+def server_key(protocol, host, port, user) -> tuple[str, str, str, str]:
+    """What makes two connections the same server: protocol, host (case and
+    IPv6 brackets aside), port and user."""
+    return (str(protocol or ""), str(host or "").strip("[]").lower(),
+            str(port).strip() if port not in (None, "") else "", str(user or ""))
+
+
+# ---- reading and writing without following links ------------------------
+def _lstat(path: Path) -> os.stat_result | None:
+    try:
+        return os.lstat(path)
+    except OSError:
+        return None
+
+
+def _is_regular(path: Path) -> bool:
+    st = _lstat(path)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def _is_real_dir(path: Path) -> bool:
+    st = _lstat(path)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def _regular_files(root: Path):
+    """Every regular file under the folder `root`.  Symbolic links are never
+    followed: a link to a folder is not entered, a link to a file is not
+    listed."""
+    stack = [root]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            yield Path(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+
+def _read_regular(path: Path, limit: int = 64 * 1024) -> tuple[bytes, os.stat_result] | None:
+    """Contents and stat of a regular file, refusing links; None otherwise."""
+    try:
+        fd = os.open(path, _NOFOLLOW_READ)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        return os.read(fd, limit), st
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _open_parent_beneath(base: Path, parts: tuple[str, ...]) -> int:
+    """A directory fd for base/parts[:-1], refusing a link at every step.
+    Raises OSError (ELOOP/ENOTDIR for a link)."""
+    dfd = os.open(base, _DIR_FLAGS)
+    try:
+        for part in parts[:-1]:
+            nfd = os.open(part, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dfd)
+            os.close(dfd)
+            dfd = nfd
+    except BaseException:
+        os.close(dfd)
+        raise
+    return dfd
+
+
+# ---- the move phase ----------------------------------------------------------
+# The destination may be a folder other users can write to (a shared folder,
+# a drive mounted for everyone).  So below the destination folder itself
+# (which the person chose, links in its path included) everything is reached
+# through directory descriptors, opened without following a link at any
+# level, and new files are created exclusively (O_EXCL): a link planted at
+# any name on the way is refused, never written through.  Nothing that is
+# already there is replaced: a file with the same name that isn't this
+# download's own earlier copy is kept, and ours gets the first free
+# "Name (2)" name (compared without regard to case on FAT, exFAT and NTFS).
+MOVE_SYNC_CHUNKS = 8          # fdatasync every 64 MiB, so the last fsync is short
+
+
+def _stat_at(dfd: int, name: str) -> os.stat_result | None:
+    try:
+        return os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _existing_name(dfd: int, name: str, casefold: bool) -> str | None:
+    """The name of what is already at `name` in the folder (on a filesystem
+    that ignores case, whatever differs only in case), as it is written
+    there, or None."""
+    if _stat_at(dfd, name) is not None:
+        if casefold:
+            # The drive found it, maybe under other capitals ("ep.mkv" for
+            # "EP.mkv"): say which, so it isn't taken for this file's own.
+            try:
+                names = os.listdir(dfd)
+            except OSError:
+                return name
+            if name not in names:
+                low = name.casefold()
+                return next((other for other in names if other.casefold() == low), name)
+        return name
+    if casefold:
+        low = name.casefold()
+        try:
+            for other in os.listdir(dfd):
+                if other.casefold() == low:
+                    return other
+        except OSError:
+            pass
+    return None
+
+
+def _free_name_at(dfd: int, name: str, is_dir: bool, casefold: bool) -> str:
+    return free_name(name, is_dir, lambda n: _existing_name(dfd, n, casefold) is not None)
+
+
+def _is_our_copy(have: os.stat_result, mine: os.stat_result) -> bool:
+    """A file already at the destination that is this file, moved there by
+    an earlier attempt that stopped before deleting the staged copy: same
+    size, same time (FAT keeps it to 2 s)."""
+    return stat.S_ISREG(have.st_mode) and have.st_size == mine.st_size \
+        and abs(have.st_mtime - mine.st_mtime) <= 2
+
+
+def _create_exclusive(dfd: int, name: str) -> int:
+    """A new file `name` in the folder, created exclusively, never through a
+    link.  A leftover regular file of that name (a move stopped part-way) is
+    replaced; anything else there (a link) raises OSError."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        return os.open(name, flags, 0o666, dir_fd=dfd)
+    except FileExistsError:
+        st = _stat_at(dfd, name)
+        if st is None or not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EEXIST, "something that isn't a plain file is in the way",
+                          name) from None
+        os.unlink(name, dir_fd=dfd)
+        return os.open(name, flags, 0o666, dir_fd=dfd)
+
+
+def _place(dfd: int, tmp: str, name: str, is_dir: bool, casefold: bool) -> str:
+    """Give the finished temporary file its name without replacing anything
+    that took the name meanwhile: a hard link fails if the name exists.
+    Where the filesystem has no hard links (FAT, exFAT), checked just
+    before a rename.  Returns the name used."""
+    for _ in range(100):
+        try:
+            os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+            os.unlink(tmp, dir_fd=dfd)
+            return name
+        except FileExistsError:
+            name = _free_name_at(dfd, name, is_dir, casefold)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EMLINK,
+                                 errno.EXDEV, errno.ENOSYS):
+                raise
+            if _existing_name(dfd, name, casefold) is not None:
+                name = _free_name_at(dfd, name, is_dir, casefold)
+            os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            return name
+    raise OSError(errno.EEXIST, "no free name", name)
+
+
+def _copy_file(src: Path, dfd: int, dst_dir: Path, name: str, on_bytes, is_cancelled,
+               casefold: bool = False) -> tuple[bool, str]:
+    """Copy one regular file into the folder `dfd` (at `dst_dir`) durably,
+    then delete the source.  Returns (finished, the name it got).
+
+    Written as name + ".part" (created exclusively), fsync'd, given its name
+    (_place) and the folder fsync'd, and only then is the staged copy
+    removed: a crash or a pulled drive at any point leaves at least one
+    complete copy.  The cancel flag is looked at between chunks and before
+    every sync, so stopping waits for one chunk at most.
+    """
+    try:
+        sfd = os.open(src, _NOFOLLOW_READ)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            log.warning("move: skipping link %r", str(src))
+            return True, name
+        raise
+    with os.fdopen(sfd, "rb") as rf:
+        st = os.fstat(rf.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            log.warning("move: skipping %r, not a regular file", str(src))
+            return True, name
+        have_name = _existing_name(dfd, name, casefold)
+        if have_name is not None:
+            have = _stat_at(dfd, have_name)
+            if have is not None and stat.S_ISLNK(have.st_mode):
+                raise OSError(errno.ELOOP, "a link is in the way", str(dst_dir / have_name))
+            # Only a file of exactly this name can be an earlier attempt's
+            # copy of it: one that differs in capitals ("ep.mkv" beside
+            # "EP.mkv" in the staged folder) is another file.
+            if have is not None and have_name == name and _is_our_copy(have, st):
+                src.unlink(missing_ok=True)
+                on_bytes(st.st_size)
+                return True, have_name
+            name = _free_name_at(dfd, name, False, casefold)
+        tmp = name + ".part"
+        wfd = _create_exclusive(dfd, tmp)
+        cancelled = False
+        try:
+            with os.fdopen(wfd, "wb") as wf:
+                chunks = 0
+                while True:
+                    if is_cancelled():
+                        cancelled = True
+                        break
+                    chunk = rf.read(MOVE_CHUNK)
+                    if not chunk:
+                        break
+                    wf.write(chunk)
+                    on_bytes(len(chunk))
+                    chunks += 1
+                    if chunks % MOVE_SYNC_CHUNKS == 0 and not is_cancelled():
+                        wf.flush()
+                        sync_data(wf.fileno())
+                if not cancelled and is_cancelled():
+                    cancelled = True                  # don't start the final sync
+                if not cancelled:
+                    wf.flush()
+                    try:
+                        os.utime(wf.fileno(), ns=(st.st_atime_ns, st.st_mtime_ns))
+                    except OSError:
+                        pass  # FAT/NTFS may refuse; the data is what matters
+                    sync_file(wf.fileno())
+        except BaseException:
+            _unlink_at(dfd, tmp)
+            raise
+    if cancelled:
+        _unlink_at(dfd, tmp)
+        return False, name
+    try:
+        name = _place(dfd, tmp, name, False, casefold)
+    except BaseException:
+        _unlink_at(dfd, tmp)
+        raise
+    fsync_dir(dst_dir)
+    src.unlink(missing_ok=True)
+    return True, name
+
+
+def _unlink_at(dfd: int, name: str) -> None:
+    try:
+        os.unlink(name, dir_fd=dfd)
+    except OSError:
+        pass
+
+
+def _move_into(src: Path, dfd: int, dst_dir: Path, name: str, on_bytes, is_cancelled,
+               casefold: bool, renamed: list[tuple[str, str]] | None = None
+               ) -> tuple[bool, str]:
+    """Move `src` into the folder `dfd` (at `dst_dir`) as `name`, below which
+    nothing is followed through a link.  Returns (finished, the name used):
+    a folder is merged into a real folder of exactly the same name; a file
+    that finds another file in its place keeps both.  Items inside that got
+    another name are added to `renamed` as (old path, new path), relative to
+    the moved folder."""
+    if is_cancelled():
+        return False, name
+    st = _lstat(src)
+    if st is None:
+        return True, name
+    if stat.S_ISLNK(st.st_mode):
+        log.warning("move: skipping link %r", str(src))
+        src.unlink(missing_ok=True)
+        return True, name
+    if stat.S_ISDIR(st.st_mode):
+        have_name = _existing_name(dfd, name, casefold)
+        if have_name is not None:
+            have = _stat_at(dfd, have_name)
+            if have is not None and stat.S_ISLNK(have.st_mode):
+                raise OSError(errno.ELOOP, "a link is in the way", str(dst_dir / have_name))
+            if have is not None and stat.S_ISDIR(have.st_mode) and have_name == name:
+                name = have_name                       # carry on in it (a retry, a merge)
+            else:
+                name = _free_name_at(dfd, name, True, casefold)
+                os.mkdir(name, 0o777, dir_fd=dfd)
+        else:
+            os.mkdir(name, 0o777, dir_fd=dfd)
+        cfd = os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dfd)
+        try:
+            with os.scandir(src) as it:
+                children = sorted(it, key=lambda e: e.name)
+            for child in children:
+                if child.is_symlink():
+                    log.warning("move: skipping link %r", child.path)
+                    Path(child.path).unlink(missing_ok=True)
+                    continue
+                inner: list[tuple[str, str]] = []
+                done, got = _move_into(Path(child.path), cfd, dst_dir / name, child.name,
+                                       on_bytes, is_cancelled, casefold, inner)
+                if renamed is not None:
+                    if got != child.name:
+                        renamed.append((child.name, got))
+                    renamed.extend((posixpath.join(got, old), posixpath.join(got, new))
+                                   for old, new in inner)
+                if not done:
+                    return False, name
+        finally:
+            os.close(cfd)
+        try:
+            src.rmdir()
+        except OSError:
+            pass  # leftovers (e.g. a cancelled child) stay for a retry
+        return True, name
+    if not stat.S_ISREG(st.st_mode):
+        log.warning("move: skipping %r, not a regular file", str(src))
+        return True, name
+    return _copy_file(src, dfd, dst_dir, name, on_bytes, is_cancelled, casefold)
+
+
+def _casefolding(path: Path) -> bool:
+    """Whether the filesystem at `path` treats "A.txt" and "a.txt" as the
+    same name (FAT, exFAT, NTFS: the staging filesystems)."""
+    try:
+        return fstype(path).lower() in STAGING_FSTYPES
+    except OSError:
+        return False
+
+
+def move_payload(src: Path, dst: Path, on_bytes, is_cancelled,
+                 casefold: bool | None = None,
+                 renamed: list[tuple[str, str]] | None = None) -> tuple[bool, str]:
+    """Move src to dst (dst's folder must exist), reporting progress as it
+    goes.  Returns (finished, the name the payload got in dst's folder).
+
+    `finished` is True when everything was moved, False when it stopped
+    part-way because the job was cancelled.  The caller must use it rather
+    than its own cancel flag: a same-filesystem move is a single atomic
+    rename, so a cancel that arrives after it has gone through has not
+    prevented anything, and reporting it as cancelled would strand a payload
+    that is in fact complete at the destination.
+
+    Symbolic links in the staged copy are never followed or copied: each is
+    logged and removed from staging.
+    """
+    # Checked before the fast path below, so a cancel that lands before the
+    # rename leaves the staging copy where a retry can pick it up.
+    if is_cancelled():
+        return False, dst.name
+    st = _lstat(src)
+    if st is None:
+        return True, dst.name
+    if stat.S_ISLNK(st.st_mode):
+        log.warning("move: skipping link %r", str(src))
+        src.unlink(missing_ok=True)
+        return True, dst.name
+    if casefold is None:
+        casefold = _casefolding(dst.parent)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dfd = os.open(dst.parent, _DIR_FLAGS)              # the destination folder itself
+    try:
+        name = dst.name
+        if same_filesystem(src.parent, dst.parent) \
+                and _existing_name(dfd, name, casefold) is None:
+            if stat.S_ISDIR(st.st_mode):
+                _drop_links(src)
+                size = _tree_size(src)
+                # Fails rather than replace a folder that isn't empty.
+                os.rename(src, name, dst_dir_fd=dfd)
+            else:
+                size = st.st_size
+                name = _place_file_by_link(src, dfd, name, casefold)
+            on_bytes(size)
+            return True, name
+        return _move_into(src, dfd, dst.parent, name, on_bytes, is_cancelled, casefold, renamed)
+    finally:
+        os.close(dfd)
+
+
+def _place_file_by_link(src: Path, dfd: int, name: str, casefold: bool) -> str:
+    """The one-filesystem move of a file: a hard link (which can't replace
+    anything), then the staged name removed."""
+    for _ in range(100):
+        try:
+            os.link(src, name, dst_dir_fd=dfd, follow_symlinks=False)
+            src.unlink()
+            return name
+        except FileExistsError:
+            name = _free_name_at(dfd, name, False, casefold)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EMLINK):
+                raise
+            os.rename(src, name, dst_dir_fd=dfd)
+            return name
+    raise OSError(errno.EEXIST, "no free name", name)
+
+
+def moved_names_note(renamed: list[tuple[str, str]]) -> str:
+    """What Transfers says about items a move to a drive that ignores case
+    saved under new names (a folder holding "ep.mkv" and "EP.mkv")."""
+    def shown(path: str) -> str:
+        return "\u201c" + shown_name("/".join(safe_visible_name(p) for p in path.split("/"))) \
+            + "\u201d"
+    if len(renamed) == 1:
+        old, new = renamed[0]
+        return (f"Saved as {shown(new)}: this drive doesn't tell capitals apart, and "
+                f"{shown(old)} would have taken the place of a name beside it.")
+    listed = ", ".join(f"{shown(old)} \u2192 {shown(new)}" for old, new in renamed[:3])
+    more = f" and {len(renamed) - 3} more" if len(renamed) > 3 else ""
+    return (f"{len(renamed)} items inside were saved under new names, because this drive "
+            f"doesn't tell capitals apart: {listed}{more}.")
+
+
+def _move_tree(src: Path, dst: Path, on_bytes, is_cancelled) -> bool:
+    """move_payload, for callers that only need to know whether it finished."""
+    return move_payload(src, dst, on_bytes, is_cancelled)[0]
+
+
+def _drop_links(root: Path) -> None:
+    """Remove (and log) every symbolic link inside a staged folder."""
+    stack = [root]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        log.warning("move: skipping link %r", entry.path)
+                        try:
+                            os.unlink(entry.path)
+                        except OSError:
+                            pass
+                    elif entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+        except OSError:
+            continue
+
+
+def _tree_size(path: Path) -> int:
+    """Bytes in the regular files at or under `path`; links not followed."""
+    st = _lstat(path)
+    if st is None or stat.S_ISLNK(st.st_mode):
+        return 0
+    if stat.S_ISREG(st.st_mode):
+        return st.st_size
+    if not stat.S_ISDIR(st.st_mode):
+        return 0
+    total = 0
+    for f in _regular_files(path):
+        fst = _lstat(f)
+        if fst is not None:
+            total += fst.st_size
+    return total
+
+
+# ---- network filesystems ------------------------------------------------------------
+# Measuring a download walks it; on these every stat is a round trip, so it
+# is done every few seconds instead of every second.
+NETWORK_FSTYPES = frozenset({
+    "nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "glusterfs", "lustre", "ncpfs",
+    "fuse.sshfs", "sshfs", "fuse.rclone", "fuse.s3fs", "fuse.davfs2", "davfs", "fuse.glusterfs",
+})
+
+
+def network_filesystem(path: str | os.PathLike) -> bool:
+    try:
+        return fstype(path).lower() in NETWORK_FSTYPES
+    except OSError:
+        return False
+
+
+# ---- folders other users can change ----------------------------------------------
+def _private_group(gid: int) -> bool:
+    """True for this user's own group (user private groups: same name as
+    the user, no other members), whose write bit lets nobody else in."""
+    try:
+        import grp
+        import pwd
+        group = grp.getgrgid(gid)
+        return gid == os.getgid() and not group.gr_mem \
+            and group.gr_name == pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError, OSError):
+        return False
+
+
+def shared_folder(path: str | os.PathLike) -> bool:
+    """Whether someone else could plant files or links in `path` (the
+    nearest folder of it that exists): it belongs to another user, or others
+    may write in it (a shared folder, an NTFS/exFAT drive mounted with
+    umask=000, /tmp)."""
+    p = Path(path)
+    while True:
+        try:
+            st = os.stat(p)
+            break
+        except FileNotFoundError:
+            if p.parent == p:
+                return False
+            p = p.parent
+        except OSError:
+            return False
+    if st.st_uid != os.getuid() or st.st_mode & 0o002:
+        return True
+    return bool(st.st_mode & 0o020) and not _private_group(st.st_gid)
+
+
+# ---- names inside a downloaded folder ---------------------------------------------
+def safe_visible_name(name: str) -> str:
+    """`name` with control characters and direction overrides as "_" and
+    bytes that aren't UTF-8 as U+FFFD: shown as it is, safe to use."""
+    text = name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    text = "".join("_" if has_control_chars(ch) or has_direction_override(ch) else ch
+                   for ch in text)
+    return text if text not in ("", ".", "..") else f"_{text}"
+
+
+def make_names_safe(root: Path, key: Callable[[str], str] | None = None) -> list[tuple[str, str]]:
+    """Rename every entry under the folder `root` whose name fails
+    validation.is_safe_remote_name (whoever put it on the server chose it:
+    a line break, "invoice\\u202egpj.exe", a terminal escape, bytes that
+    aren't UTF-8) to safe_visible_name, made unique among its neighbours as
+    the drive compares names (`key`: name_folding's, None for exactly), so a
+    rename never lands on a name that is already there.  Walked through
+    directory descriptors without following a link at any level; a link is
+    renamed, never followed.  Returns (old, new) pairs relative to `root`,
+    the old names shown safely."""
+    renamed: list[tuple[str, str]] = []
+    if not _is_real_dir(root):
+        return renamed
+    same = key or (lambda name: name)
+    for dirpath, dirnames, filenames, dirfd in os.fwalk(root, follow_symlinks=False):
+        try:
+            taken = {same(name) for name in os.listdir(dirfd)}
+        except OSError:
+            continue
+        rel = os.path.relpath(dirpath, root)
+        for listing, is_dir in ((dirnames, True), (filenames, False)):
+            for index, name in enumerate(list(listing)):
+                if is_safe_remote_name(name):
+                    continue
+                new = free_name(safe_visible_name(name), is_dir,
+                                lambda candidate: same(candidate) in taken)
+                try:
+                    os.rename(name, new, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+                except OSError as exc:
+                    log.warning("could not rename %r in %r: %s", name, dirpath, exc)
+                    if is_dir:
+                        listing.remove(name)        # don't go into it
+                    continue
+                taken.discard(same(name))
+                taken.add(same(new))
+                listing[index] = new                 # fwalk goes into the new name
+                log.warning("renamed %r to %r inside a download: the server's name wasn't safe",
+                            os.path.join(rel, name), os.path.join(rel, new))
+                renamed.append((shown_name(os.path.normpath(os.path.join(rel, name))),
+                                os.path.normpath(os.path.join(rel, new))))
+    return renamed
+
+
+# lftp's words when this computer's drive refuses a name (APFS takes only
+# UTF-8 names; the server may have any bytes).  mirror carries on with the
+# rest of the folder and exits 1 at the end.
+_UNSAVEABLE = ": Illegal byte sequence"
+_LFTP_ERROR = re.compile(r"^(?:mirror|pget|get1?): ")
+
+
+def unsaveable_names(output: list[str], target: str) -> list[str]:
+    """The names, relative to the folder `target`, that a folder download
+    left out because this computer's drive can't store them; [] unless that
+    is the only thing lftp complained about in `output` (its lines, decoded
+    with surrogateescape)."""
+    prefix = target.rstrip("/") + "/"
+    names: list[str] = []
+    for line in output:
+        line = line.rstrip("\r\n")
+        if not _LFTP_ERROR.match(line):
+            continue
+        at = line.find(prefix)
+        if not line.endswith(_UNSAVEABLE) or at < 0:
+            return []
+        rel = line[at + len(prefix):-len(_UNSAVEABLE)]
+        if not rel:
+            return []
+        names.append(rel)
+    return names
+
+
+def unsaveable_note(names: list[str]) -> str:
+    """What Transfers says about files left out by unsaveable_names."""
+    shown = ", ".join(
+        f"\u201c{shown_name('/'.join(safe_visible_name(part) for part in name.split('/')))}\u201d"
+        for name in names[:3])
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    if len(names) == 1:
+        return (f"1 file wasn't saved, because this drive can't store its name: {shown}. "
+                "Rename it on the server, then download it again.")
+    return (f"{len(names)} files weren't saved, because this drive can't store their names: "
+            f"{shown}{more}. Rename them on the server, then download them again.")
+
+
+def _with_note(note: str, more: str) -> str:
+    """`note` with `more` added (once: a note already there isn't repeated)."""
+    if not more or more in note:
+        return note
+    return f"{note} {more}" if note else more
+
+
+# ---- names the drive can't tell apart ------------------------------------------------
+# A folder download to a drive that ignores case or Unicode normalisation
+# (macOS's by default) is listed first, and names inside that the drive would
+# take for one beside them are saved under free names (naming.find_clashes,
+# lftp.clash_plan).  Elsewhere (ext4, btrfs: Linux as it always was) nothing
+# changes: no listing, the same script.
+_PROBE = ".ftptus-names-"
+CLASH_UNSAFE = ("Some names inside this folder are the same name on this drive, and they "
+                "can't be changed safely. Rename them on the server, then try again.")
+
+
+def name_folding(folder: Path) -> Callable[[str], str] | None:
+    """How the drive at the folder `folder` compares names: None when name
+    for name, as they are written (ext4, btrfs); else naming.fold_key for
+    what it ignores (case, Unicode normalisation: APFS ignores both).
+
+    Measured with a probe file created there (then removed): whether the
+    same name in other capitals, and written in decomposed form, find it.
+    When no probe can be made, a Mac drive is taken to ignore both (the
+    listing that follows costs little) and any other to ignore neither."""
+    base = f"{_PROBE}{uuid.uuid4().hex[:12]}-"
+    made = folder / f"{base}A\u00e9"    # the accent precomposed (NFC)
+    try:
+        fd = os.open(made, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600)
+    except OSError as exc:
+        log.info("could not test how %s compares names: %s", folder, exc)
+        return fold_key if sys.platform == "darwin" else None
+    try:
+        mine = os.fstat(fd)
+
+        def finds(name: str) -> bool:
+            st = _lstat(folder / name)
+            return st is not None and (st.st_dev, st.st_ino) == (mine.st_dev, mine.st_ino)
+
+        case = finds(f"{base}a\u00e9")
+        normalisation = finds(f"{base}Ae\u0301")
+    finally:
+        os.close(fd)
+        try:
+            os.unlink(made)
+        except OSError as exc:
+            log.warning("could not remove the probe file %s: %s", made, exc)
+    if not (case or normalisation):
+        return None
+    return lambda name: fold_key(name, case=case, normalisation=normalisation)
+
+
+def _shown_path(parts: Sequence[str]) -> str:
+    return shown_name("/".join(safe_visible_name(part) for part in parts))
+
+
+def _how_alike(name: str, kept: str) -> str:
+    """'looks the same as "kept"' (the same letters, written differently)
+    or 'differs from "kept" only in capitals'."""
+    if unicodedata.normalize("NFC", name) == unicodedata.normalize("NFC", kept):
+        return f"looks the same as \u201c{_shown_path([kept])}\u201d"
+    return f"differs from \u201c{_shown_path([kept])}\u201d only in capitals"
+
+
+def clash_note(clashes: Sequence[Clash]) -> str:
+    """What Transfers says about the names saved under new ones (the
+    fetched part of lftp.clash_plan); '' for none."""
+    if not clashes:
+        return ""
+    if len(clashes) == 1:
+        clash = clashes[0]
+        return (f"Saved as \u201c{_shown_path(clash.local)}\u201d: its name "
+                f"{_how_alike(clash.remote[-1], clash.kept)}, and this drive treats them "
+                "as the same.")
+    kinds = {_how_alike(c.remote[-1], c.kept).startswith("looks") for c in clashes}
+    how = ("look the same or differ only in capitals" if len(kinds) > 1
+           else "look the same" if True in kinds else "differ only in capitals")
+    shown = ", ".join(f"\u201c{_shown_path(c.local)}\u201d" for c in clashes[:3])
+    more = f" and {len(clashes) - 3} more" if len(clashes) > 3 else ""
+    return (f"{len(clashes)} items inside were saved under new names, because this drive "
+            f"treats them as the same as names beside them that {how}: {shown}{more}.")
+
+
+def left_out_note(clashes: Sequence[Clash]) -> str:
+    """What Transfers says about the names left out (lftp.clash_plan's
+    left_out); '' for none."""
+    if not clashes:
+        return ""
+    if len(clashes) == 1:
+        clash = clashes[0]
+        return (f"\u201c{_shown_path(clash.remote)}\u201d wasn't saved: its name "
+                f"{_how_alike(clash.remote[-1], clash.kept)}, this drive treats them as the "
+                "same, and it can't be renamed safely. Rename it on the server, then "
+                "download it again.")
+    shown = ", ".join(f"\u201c{_shown_path(c.remote)}\u201d" for c in clashes[:3])
+    more = f" and {len(clashes) - 3} more" if len(clashes) > 3 else ""
+    return (f"{len(clashes)} items weren't saved, because this drive treats their names as "
+            f"the same as names beside them, and they can't be renamed safely: {shown}{more}. "
+            "Rename them on the server, then download them again.")
+
+
+def left_out_exactly(plan: lftp.ClashPlan, entries) -> bool:
+    """Whether each pattern that leaves a name out (lftp.exclude_pattern:
+    its unsafe characters matched loosely) matches nothing else in the
+    listing `entries` (lftp.parse_listing), so nothing else goes missing.
+    Python's re reads these patterns as POSIX ERE does.  (Another name
+    that is left out or fetched on its own anyway doesn't count.)"""
+    planned = {clash.remote for clash in (*plan.fetched, *plan.left_out)}
+    for clash in plan.left_out:
+        owner = plan.owner(clash)
+        pattern = re.compile(lftp.exclude_pattern(clash.remote[len(owner):], clash.is_dir)[1:-1])
+        for parts, is_dir in entries:
+            if parts in planned or parts[:len(owner)] != owner:
+                continue
+            if pattern.fullmatch("/".join(parts[len(owner):]) + ("/" if is_dir else "")):
+                return False
+    return True
+
+
+# ---- saving the queue ------------------------------------------------------------
+class _QueueWriter:
+    """Writes the queue file on a thread of its own, so the GUI thread never
+    waits for a disk (fsync on a slow or busy disk can take seconds).
+
+    submit() hands over a new state: the newest one wins, and each write is
+    numbered, so an older state never lands after a newer one.  write_now()
+    writes on the calling thread (shutdown, explicit saves) and supersedes
+    anything still waiting."""
+
+    def __init__(self) -> None:
+        import threading
+        self._lock = threading.Condition()
+        self._io = threading.Lock()
+        self._pending: tuple[int, str] | None = None
+        self._seq = 0
+        self._written = 0
+        self._thread: threading.Thread | None = None
+        self._threading = threading
+
+    def submit(self, text: str) -> None:
+        with self._lock:
+            self._seq += 1
+            self._pending = (self._seq, text)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = self._threading.Thread(target=self._run, name="queue-writer",
+                                                      daemon=True)
+                self._thread.start()
+            self._lock.notify()
+
+    def write_now(self, text: str) -> None:
+        with self._lock:
+            self._seq += 1
+            seq = self._seq
+            self._pending = None
+        self._write(seq, text, log_errors=True)
+
+    def flush(self, timeout: float | None = None) -> None:
+        """Wait until nothing submitted is left unwritten."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            with self._lock:
+                if self._pending is None:
+                    break
+            if deadline is not None and time.monotonic() > deadline:
+                return
+            time.sleep(0.005)
+        with self._io:                       # the write in progress, if any
+            pass
+
+    def _run(self) -> None:
+        while True:
+            with self._lock:
+                while self._pending is None:
+                    if not self._lock.wait(timeout=30):
+                        if self._pending is None:
+                            self._thread = None
+                            return
+                seq, text = self._pending
+                self._pending = None
+            self._write(seq, text, log_errors=True)
+
+    def _write(self, seq: int, text: str, *, log_errors: bool) -> None:
+        with self._io:
+            if seq <= self._written:
+                return                       # a newer state is already on disk
+            try:
+                ensure_dirs()
+                QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                write_private_file(QUEUE_FILE, text)
+                self._written = seq
+            except OSError as exc:
+                if log_errors:
+                    log.warning("could not save queue: %s", exc)
+
+
+# ---- what an upload sends ----------------------------------------------------------
+def upload_names_ok(local_source: str, remote_path: str) -> bool:
+    """True when an upload's two ends can be used: an absolute local path
+    whose last part is a safe name (validation.is_safe_remote_name: no
+    control characters, direction overrides, "." or ".."), with no control
+    character or direction override anywhere in it, and an absolute remote
+    path made of safe names, other than "/"."""
+    if not isinstance(local_source, str) or not isinstance(remote_path, str):
+        return False
+    if not os.path.isabs(local_source) or has_control_chars(local_source) \
+            or has_direction_override(local_source) \
+            or any(part in (".", "..") for part in local_source.split("/")):
+        return False
+    local = os.path.normpath(local_source)
+    if local == "/" or not is_safe_remote_name(os.path.basename(local)):
+        return False
+    remote = remote_path.rstrip("/")
+    return bool(remote) and is_safe_remote_path(remote) \
+        and is_safe_remote_name(posixpath.basename(remote))
+
+
+def shown_name(name: str, limit: int = 120) -> str:
+    """A name made safe to put in a message: control characters and direction
+    overrides become U+FFFD, undecodable bytes too, and a long name is cut."""
+    text = "".join("�" if has_control_chars(ch) or has_direction_override(ch) else ch
+                   for ch in name)
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+@dataclass
+class UploadSource:
+    """What measure_upload found."""
+    total: int = 0           # bytes in the plain files that will be sent
+    files: int = 0
+    problem: str = ""        # why it can't be uploaded ('' = fine): a job error
+    missing: bool = False    # the item isn't there at all
+
+
+def measure_upload(path: str, is_dir: bool) -> UploadSource:
+    """Size what an upload of `path` will send, and check it can be sent.
+
+    A file: its size.  A folder: every plain file in it, walked without
+    following a link (a link to a folder is not entered, a link to a file is
+    not counted: lftp's `mirror --no-symlinks` skips both).  Every name inside
+    the folder that would reach the server (everything but links) must be
+    safe, or the whole folder is refused with UPLOAD_UNSAFE_INSIDE and the
+    first such name (shown safely): a name with a line break could otherwise
+    end an FTP command on the server.  The item itself must be a plain file
+    or folder as `is_dir` says, and not a link.  Runs on a worker thread for
+    a big folder (UploadSizer)."""
+    st = _lstat(Path(path))
+    if st is None:
+        return UploadSource(problem=UPLOAD_MISSING, missing=True)
+    if stat.S_ISLNK(st.st_mode):
+        return UploadSource(problem=UPLOAD_LINK)
+    if not is_dir:
+        if not stat.S_ISREG(st.st_mode):
+            return UploadSource(problem=UPLOAD_NOT_PLAIN)
+        return UploadSource(total=st.st_size, files=1)
+    if not stat.S_ISDIR(st.st_mode):
+        return UploadSource(problem=UPLOAD_NOT_PLAIN)
+    result = UploadSource()
+    stack = [path]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink():
+                            continue            # skipped by mirror, never sent
+                        if not is_safe_remote_name(entry.name):
+                            rel = os.path.relpath(entry.path, path)
+                            return UploadSource(problem=UPLOAD_UNSAFE_INSIDE + shown_name(rel))
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            result.total += entry.stat(follow_symlinks=False).st_size
+                            result.files += 1
+                    except OSError:
+                        continue
+        except OSError:
+            continue                            # unreadable: lftp will say so
+    return result
+
+
+class UploadSizer(QThread):
+    """Measures uploads (measure_upload) one after another on its own thread,
+    so a folder of a hundred thousand files never holds up the window."""
+
+    measured = Signal(str, object)       # (job_id, UploadSource)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._requests: queue.Queue = queue.Queue()
+
+    def request(self, job_id: str, path: str, is_dir: bool) -> None:
+        self._requests.put((job_id, path, is_dir))
+        if not self.isRunning():
+            self.start()
+
+    def stop(self) -> None:
+        if self.isRunning():
+            self._requests.put(None)
+            self.wait(10000)
+
+    def run(self) -> None:  # noqa: D102 - QThread entry point
+        while True:
+            item = self._requests.get()
+            if item is None:
+                return
+            job_id, path, is_dir = item
+            try:
+                found = measure_upload(path, is_dir)
+            except Exception as exc:          # never let the thread die silently
+                log.warning("measuring an upload failed: %s", exc)
+                found = UploadSource()
+            self.measured.emit(job_id, found)
+
+
+# ---- protecting lftp's resume state ------------------------------------
+# lftp keeps a segmented download's progress in "<file>.lftp-pget-status".
+# Measured on a real server: in the first seconds of every resume, before it
+# has reopened its connections, lftp overwrites that file with a placeholder
+# ("size=-2" and one chunk).  Stopped in that window, the next resume can't
+# use it and starts the file again.  (It never corrupts anything, it just
+# throws progress away.)  So while a download runs we keep a copy of the last
+# good state, and put it back if lftp is stopped while the placeholder is in
+# place.  An older state is always safe: lftp just fetches a little again.
+#
+# The copies live in an app-owned folder (Job.resume_dir), mirroring each
+# status file's path relative to the job's work folder; never next to the
+# downloaded files, where a link planted by the server could redirect a
+# write.  Nothing here follows a symbolic link.
+_STATUS = ".lftp-pget-status"
+_LEGACY_GOOD = _STATUS + ".good"         # where versions before 1.1 kept the copies
+_GOOD_SIZE = re.compile(r"^size=(\d+)\s*$", re.M)
+_ANY_SIZE = re.compile(r"^size=-?\d+\s*$", re.M)
+
+
+def _status_text_is_good(text: str) -> bool:
+    m = _GOOD_SIZE.search(text)
+    if not m or int(m.group(1)) <= 0:
+        return False               # lftp's "size unknown" placeholder
+    size = int(m.group(1))
+    pos = {int(k) for k in re.findall(r"^(\d+)\.pos=\d+\s*$", text, re.M)}
+    limits = {int(k): int(v) for k, v in re.findall(r"^(\d+)\.limit=(\d+)\s*$", text, re.M)}
+    # Complete: every chunk 0..n-1 has a position and a limit, and the last
+    # chunk ends at the file size (so a half-written file can't pass).
+    return bool(limits) and set(limits) == pos == set(range(len(limits))) \
+        and limits[len(limits) - 1] == size
+
+
+def _status_is_good(path: Path) -> bool:
+    got = _read_regular(path)
+    return got is not None and _status_text_is_good(got[0].decode("utf-8", "replace"))
+
+
+def _status_files(payload: Path, suffix: str = _STATUS) -> list[Path]:
+    """lftp status files belonging to `payload` (regular files only)."""
+    if _is_real_dir(payload):
+        return [p for p in _regular_files(payload) if p.name.endswith(suffix)]
+    side = payload.with_name(payload.name + suffix)
+    return [side] if _is_regular(side) else []
+
+
+def _write_backup(backup: Path, data: bytes, st: os.stat_result) -> None:
+    backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = backup.with_name(f".{backup.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, data)
+        os.utime(fd, ns=(st.st_atime_ns, st.st_mtime_ns))
+    finally:
+        os.close(fd)
+    os.replace(tmp, backup)
+
+
+def read_resume_state(status_files: list[str]) -> list[tuple[Path, bytes, os.stat_result]]:
+    """The good ones among lftp's status files (progress.scan_payload's
+    list), read: what protect_resume_state keeps a copy of.  Only reads the
+    download's drive, so it can run on a background thread (a network
+    share)."""
+    out = []
+    for name in status_files:
+        status = Path(name)
+        got = _read_regular(status)
+        if got is None:
+            continue
+        data, st = got
+        if _status_text_is_good(data.decode("utf-8", "replace")):
+            out.append((status, data, st))
+    return out
+
+
+def save_resume_state(payload: Path, backup_dir: Path,
+                      read: list[tuple[Path, bytes, os.stat_result]]) -> None:
+    """Keep a copy of each status file read by read_resume_state in
+    `backup_dir` (the app's own folder), unless the copy there is as new."""
+    base = payload.parent
+    for status, data, st in read:
+        try:
+            backup = backup_dir / status.relative_to(base)
+        except ValueError:
+            continue
+        old = _lstat(backup)
+        if old is not None and stat.S_ISREG(old.st_mode) and old.st_mtime_ns >= st.st_mtime_ns:
+            continue
+        try:
+            _write_backup(backup, data, st)
+        except OSError as exc:
+            log.debug("could not back up resume state %r: %s", str(status), exc)
+
+
+def protect_resume_state(payload: Path, backup_dir: Path,
+                         status_files: list[str] | None = None) -> None:
+    """Copy every good status file of `payload` into `backup_dir` (cheap: a
+    few hundred bytes each).  `status_files`, from progress.scan_payload,
+    saves walking the download a second time."""
+    found = (_status_files(payload) if status_files is None
+             else [Path(p) for p in status_files])
+    save_resume_state(payload, backup_dir, read_resume_state([str(f) for f in found]))
+
+
+class BackgroundScan:
+    """One measurement of a download (progress.scan_payload, then its status
+    files read) on a thread of its own, for a download to a network share:
+    there a stat of a file lftp is writing can wait for the share, and the
+    window must never wait with it.  Daemon thread: a share that stops
+    answering can't hold up quitting.  `result` is (scan, read) once `done`,
+    or None if it failed."""
+
+    def __init__(self, target: Path) -> None:
+        import threading
+        self.target = target
+        self.result = None
+        self._done = threading.Event()
+        threading.Thread(target=self._run, name="ftptus-scan", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            scan = scan_payload(self.target)
+            self.result = (scan, read_resume_state(scan.status_files))
+        except Exception:  # noqa: BLE001 - a measurement must never stop the app
+            log.debug("measuring %s failed", self.target, exc_info=True)
+        finally:
+            self._done.set()
+
+    @property
+    def done(self) -> bool:
+        return self._done.is_set()
+
+
+def _restore_one(base: Path, rel: tuple[str, ...], data: bytes, st: os.stat_result) -> bool:
+    """Write a saved status file back to base/rel unless a good one is there.
+
+    Every folder on the way is opened without following links, and the file
+    itself is opened with O_NOFOLLOW, so a link planted in the download can't
+    redirect the write.  Only restored next to a data file that exists.
+    """
+    leaf = rel[-1]
+    dfd = _open_parent_beneath(base, rel)
+    try:
+        data_name = leaf[: -len(_STATUS)]
+        try:
+            if not stat.S_ISREG(os.stat(data_name, dir_fd=dfd, follow_symlinks=False).st_mode):
+                return False
+        except FileNotFoundError:
+            return False               # the download itself is gone
+        try:
+            cur = os.stat(leaf, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            cur = None
+        if cur is not None:
+            if not stat.S_ISREG(cur.st_mode):
+                return False           # a link or something odd: leave it alone
+            fd = os.open(leaf, _NOFOLLOW_READ, dir_fd=dfd)
+            try:
+                if _status_text_is_good(os.read(fd, 64 * 1024).decode("utf-8", "replace")):
+                    return False
+            finally:
+                os.close(fd)
+        fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+                     | os.O_NONBLOCK | os.O_CLOEXEC, 0o666, dir_fd=dfd)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            os.write(fd, data)
+            try:
+                os.utime(fd, ns=(st.st_atime_ns, st.st_mtime_ns))
+            except OSError:
+                pass
+        finally:
+            os.close(fd)
+        return True
+    finally:
+        os.close(dfd)
+
+
+def repair_resume_state(payload: Path, backup_dir: Path) -> int:
+    """Put back a good status file wherever lftp left a placeholder (or none)
+    next to a file it was downloading.  Returns how many were repaired."""
+    if not _is_real_dir(backup_dir):
+        return 0
+    base = payload.parent
+    repaired = 0
+    for backup in _regular_files(backup_dir):
+        if not backup.name.endswith(_STATUS):
+            continue
+        got = _read_regular(backup)
+        if got is None or not _status_text_is_good(got[0].decode("utf-8", "replace")):
+            continue
+        rel = backup.relative_to(backup_dir).parts
+        try:
+            if _restore_one(base, rel, *got):
+                repaired += 1
+        except OSError as exc:
+            log.warning("not restoring resume state %r: %s", str(base.joinpath(*rel)), exc)
+    return repaired
+
+
+def _looks_like_status(path: Path) -> bool:
+    got = _read_regular(path)
+    return got is not None and bool(_ANY_SIZE.search(got[0].decode("utf-8", "replace")))
+
+
+def drop_resume_state(payload: Path, backup_dir: Path) -> None:
+    """After a finished download: remove our copies, any status file lftp
+    left, and copies older versions kept next to the files.  Only regular
+    files that look like lftp's are removed; links are left alone."""
+    remove_resume_backups(backup_dir)
+    for path in [*_status_files(payload, _LEGACY_GOOD), *_status_files(payload)]:
+        if _looks_like_status(path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def remove_resume_backups(backup_dir: Path) -> None:
+    """Delete a job's resume-state copies (an app-owned folder)."""
+    if _is_real_dir(backup_dir):
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+# ---- staging folders ------------------------------------------------------------
+def _check_private_dir(path: Path, *, fix_mode: bool) -> str:
+    """'' if `path` is a real folder (not a link) owned by this user that
+    nobody else can write to; otherwise why not.  With fix_mode, a folder of
+    ours that others could write to is made 0700 instead."""
+    try:
+        fd = os.open(path, _DIR_FLAGS | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return "it isn't a plain folder"
+        return exc.strerror or str(exc)
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid():
+            return "it belongs to another user"
+        if st.st_mode & 0o022:
+            if not fix_mode:
+                return "other users can change it"
+            os.fchmod(fd, 0o700)
+        return ""
+    except OSError as exc:
+        return exc.strerror or str(exc)
+    finally:
+        os.close(fd)
+
+
+def prepare_staging(root: Path, work_dir: Path) -> str:
+    """Create the staging root and a job's folder in it, both 0700, and check
+    both are ours alone.  '' when fine, else a plain message for the job."""
+    if not root.is_absolute():
+        return "The staging folder in Settings isn't a full path."
+    try:
+        if not os.path.lexists(root):
+            root.parent.mkdir(parents=True, exist_ok=True)
+            os.mkdir(root, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        return f"Cannot create the staging folder {root}: {exc.strerror or exc}"
+    problem = _check_private_dir(root, fix_mode=False)
+    if problem:
+        return (f"The staging folder {root} can't be used safely ({problem}). "
+                "Choose another staging folder in Settings.")
+    try:
+        os.mkdir(work_dir, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        return f"Cannot create {work_dir}: {exc.strerror or exc}"
+    problem = _check_private_dir(work_dir, fix_mode=True)
+    if problem:
+        return f"The staging folder {work_dir} can't be used safely ({problem})."
+    return ""
+
+
+_JOB_FOLDER = re.compile(r"^[0-9a-f]{12}$")     # how a job's staging folder is named
+
+
+def _own_private_dir(path: Path) -> bool:
+    """A real folder (not a link) of this user's that nobody else can use:
+    what prepare_staging makes for a job."""
+    st = _lstat(path)
+    return st is not None and stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() \
+        and stat.S_IMODE(st.st_mode) == 0o700
+
+
+def remove_job_staging(staging_root: str, job_id: str) -> bool:
+    """Delete a job's folder in the staging area (a download taken off the
+    list leaves its partial data there otherwise), but only if it really is
+    one: `staging_root`/`job_id`, a job id's shape, a private folder of this
+    user's in a staging root of this user's.  Nothing is followed through a
+    link (shutil.rmtree works through directory descriptors).  True if it was
+    deleted."""
+    if not staging_root or not _ID.match(job_id or ""):
+        return False
+    root = Path(staging_root)
+    folder = root / job_id
+    root_st = _lstat(root)
+    if not root.is_absolute() or root_st is None or not stat.S_ISDIR(root_st.st_mode) \
+            or root_st.st_uid != os.getuid() or not _own_private_dir(folder):
+        return False
+    shutil.rmtree(folder, ignore_errors=True)
+    return not os.path.lexists(folder)
+
+
+def prune_staging(staging_root: Path, keep: set[str]) -> None:
+    """Delete the staging folders of jobs no longer listed (left by a crash,
+    or by versions that didn't clean up).  Only folders named like a job,
+    private to this user (0700, as prepare_staging makes them)."""
+    try:
+        with os.scandir(staging_root) as entries:
+            stale = [e.name for e in entries
+                     if _JOB_FOLDER.match(e.name) and e.name not in keep
+                     and e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for name in stale:
+        if remove_job_staging(str(staging_root), name):
+            log.info("removed the staging folder of a job no longer listed: %s", name)
+
+
+class MoveWorker(QThread):
+    """Staging -> destination, as its own job phase."""
+
+    # `object`, not int: Qt's int is 32-bit and wraps after 2 GiB moved.
+    progressed = Signal(str, object)     # (job_id, bytes moved so far)
+    finished_ok = Signal(str)            # job_id
+    finished_error = Signal(str, str)    # (job_id, message)
+
+    def __init__(self, job: Job, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.job_id = job.id
+        self._src = job.staged_payload
+        self._dst = job.final_payload
+        self._moved = 0
+        self._cancelled = False
+        self._casefold = _casefolding(self._dst.parent)
+        self.final_name = self._dst.name      # the name it got (another, to keep both)
+        self.renamed_inside: list[tuple[str, str]] = []   # (old, new) below the payload
+        self.staging_root = job.staging_root if job.use_staging else ""
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:  # noqa: D102 - QThread entry point
+        last_emit = 0.0
+        emitted = -1
+
+        def on_bytes(n: int) -> None:
+            nonlocal last_emit, emitted
+            self._moved += n
+            now = time.monotonic()
+            # Every 8 MiB chunk would be ~25 signals a second on a fast
+            # drive, each one redrawing the card; a few a second is plenty.
+            if now - last_emit >= MOVE_PROGRESS_S:
+                last_emit, emitted = now, self._moved
+                self.progressed.emit(self.job_id, self._moved)
+
+        try:
+            completed, self.final_name = move_payload(
+                self._src, self._dst, on_bytes, lambda: self._cancelled, self._casefold,
+                self.renamed_inside)
+        except OSError as exc:
+            self.finished_error.emit(self.job_id, f"Move failed: {exc}")
+            return
+        finally:
+            if emitted != self._moved:          # always report where it got to
+                self.progressed.emit(self.job_id, self._moved)
+        if not completed:
+            self.finished_error.emit(self.job_id, "Cancelled during move.")
+            return
+        # Clean up the now-empty per-job staging directory.
+        try:
+            self._src.parent.rmdir()
+        except OSError:
+            pass
+        self.finished_ok.emit(self.job_id)
+
+
+def _log_contains(job: Job, needle: bytes, chunk: int = 1024 * 1024) -> bool:
+    """Whether the job's log (its own file in LOG_DIR, never a path read from
+    the queue) contains `needle`; read in pieces, so a long verbose log
+    costs little memory."""
+    path = LOG_DIR / f"{job.id}.log"
+    try:
+        fd = os.open(path, _NOFOLLOW_READ)
+    except OSError:
+        return False
+    keep = len(needle) - 1
+    tail = b""
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            while True:
+                block = fh.read(chunk)
+                if not block:
+                    return False
+                if needle in tail + block:
+                    return True
+                tail = (tail + block)[-keep:] if keep > 0 else b""
+    except OSError:
+        return False
+
+
+def _sweep_legacy_scripts(folder: Path) -> None:
+    """Older versions wrote each job's lftp script, password included, to a
+    file here.  Delete any that were left behind."""
+    try:
+        with os.scandir(folder) as entries:
+            leftovers = [Path(e.path) for e in entries
+                         if e.name.endswith(".lftp") and not e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for path in leftovers:
+        try:
+            path.unlink()
+            log.info("removed an old lftp script file")
+        except OSError as exc:
+            log.warning("could not remove old lftp script %s: %s", path, exc)
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
+
+
+class JobManager(QObject):
+    """Owns the queue, starts lftp, polls progress, runs the move phase.
+
+    Signals (the window's only view of the queue):
+      jobs_reset()                  the whole list was replaced (load)
+      job_added(job_id)             a job was appended (add, add_upload)
+      job_changed(job_id)           anything about it changed, including
+                                    progress (once a second while it runs)
+      job_removed(job_id)
+      job_finished(job_id, ok, message)   it reached Done (ok) or Failed
+      order_changed()               the same jobs, in a new order (move,
+                                    move_before): the list follows it
+      schedule_changed()            the set time to start at was set, changed
+                                    or cleared (start_at says which)
+      schedule_reached(waiting)     the set time came: `waiting` transfers
+                                    were waiting for it and start now
+
+    The order of `jobs` is the queue: waiting transfers start from the top,
+    downloads and uploads alike (the concurrency limit, the server rules and
+    a set time to start at decide when, never which comes first).  New jobs
+    join the end; move() and move_before() change the order, and nothing
+    else does.  Moving a running job changes nothing for it now: its place
+    only counts if it is paused and resumed later.
+
+    Start at a set time (schedule_start): a one-off moment for what is
+    waiting to begin, kept in Settings.scheduled_start.  Until then nothing
+    new starts and each waiting job says when it will ("Starts at 23:00");
+    running transfers carry on, paused ones stay paused, and anything added
+    or resumed meanwhile waits too.  When the time comes the set time is
+    cleared and the queue starts as usual (the concurrency limit and the
+    server rules still apply).  What was waiting for it when the app closed
+    waits again after a restart; a set time that passed while the app was
+    closed starts it straight away.  `now` is the clock (replaceable in
+    tests).
+
+    A download goes QUEUED -> (SIZING, when the window asks) -> DOWNLOADING ->
+    (MOVING, when staged) -> DONE.  An upload goes SIZING (measured on this
+    computer by the manager itself) -> QUEUED -> DOWNLOADING (= TRANSFERRING)
+    -> DONE, and every Resume or Try again measures it again first.  Either
+    can stop at PAUSED, CANCELLED or FAILED.
+    """
+
+    jobs_reset = Signal()
+    job_added = Signal(str)
+    job_changed = Signal(str)
+    job_removed = Signal(str)
+    job_finished = Signal(str, bool, str)   # (job_id, ok, message)
+    order_changed = Signal()
+    schedule_changed = Signal()
+    schedule_reached = Signal(int)          # how many transfers were waiting for it
+
+    def __init__(self, settings: Settings, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.jobs: list[Job] = []
+        # The wall clock the set time is compared with (seconds since the
+        # epoch); tests put a fake one here.
+        self.now = time.time
+        self._password: str | None = None
+        self._procs: dict[str, subprocess.Popen] = {}
+        self._logs: dict[str, object] = {}
+        self._meters: dict[str, RateMeter] = {}
+        self._movers: dict[str, MoveWorker] = {}
+        self._pending_size: dict[str, list[str]] = {}
+        self._next_scan: dict[str, float] = {}     # job id -> when to measure it again
+        # Downloads to a network share are measured on a thread (BackgroundScan).
+        self._scans: dict[str, BackgroundScan] = {}
+        # Uploads only.
+        self._sizer: UploadSizer | None = None     # started on the first upload
+        self._upload_meters: dict[str, UploadMeter] = {}
+        self._upload_modes: dict[str, str] = {}    # job id -> lftp.UPLOAD_MODES of this run
+        self._log_starts: dict[str, int] = {}      # job id -> where lftp's output starts in its log
+        self._ours: set[str] = set()               # jobs whose target on the server is their own
+        self._restart: set[str] = set()            # send again from the start next time
+        self._restarted: set[str] = set()          # ... which happens once per session at most
+        self._short_retries: dict[str, int] = {}   # job id -> rests sent after a short upload
+        # Movers stopped by Pause/Cancel/Remove that are still finishing their
+        # current chunk: never waited for on the GUI thread (only at shutdown),
+        # and their job isn't started again until they are done.
+        self._draining: dict[str, MoveWorker] = {}
+        self._password_server: tuple | None = None   # whose password _password is
+        self._slow_fs: set[str] = set()              # downloads to a network filesystem
+        # Folder downloads to a drive that can't tell some names apart (APFS):
+        # the folder is listed first (lftp's output goes to the listing file),
+        # then downloaded with the names that clash saved under new ones.
+        self._listings: dict[str, Path] = {}         # job id -> its listing file, while listed
+        self._folding: dict[str, Callable[[str], str]] = {}   # job id -> name_folding's key
+        self._clashes: dict[str, list[Clash]] = {}   # job id -> this attempt's clashes
+        self._writer = _QueueWriter()
+
+        _sweep_legacy_scripts(LEGACY_SCRIPT_DIR)
+
+        # Changes come in bursts (a click can touch every job); one write
+        # SAVE_DELAY_MS after the last of them is enough.
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(SAVE_DELAY_MS)
+        self._save_timer.timeout.connect(self._save_soon)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(POLL_MS)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    # ---- credentials --------------------------------------------------
+    def set_password(self, password: str | None) -> None:
+        """The password for the server Settings point at now (None: none,
+        e.g. SFTP signing in with a key, or the connection details changed and
+        nobody has signed in yet).  It is only ever given to jobs of that
+        server.  A job that needs a password (FTP, FTPS, SFTP with password
+        sign-in) and has none waits, with waiting_reason "Waiting for you to
+        sign in to <host>", until one is set."""
+        self._password = password
+        self._password_server = self._current_server()
+
+    def _current_server(self) -> tuple:
+        s = self.settings
+        return server_key(s.protocol, s.host, s.port, s.user)
+
+    def _needs_password(self, job: Job) -> bool:
+        if job.protocol in ("ftp", "ftps", "ftps-implicit"):
+            return not is_anonymous(job.user)
+        return job.protocol == "sftp" and self.settings.auth_mode == "password"
+
+    def _password_for(self, job: Job) -> str | None:
+        """The session's password, only if it is this job's server's."""
+        return self._password if self._password_server == job.server_key else None
+
+    def _waiting_for(self, job: Job) -> str:
+        """Why a queued job can't start yet ('' if it can)."""
+        if job.server_key != self._current_server():
+            return f"Waiting for a connection to {job.host or 'its server'}"
+        if self._needs_password(job) and not self._password_for(job):
+            return f"Waiting for you to sign in to {job.host or 'the server'}"
+        if job.id in self._draining:
+            return "Waiting for the stopped move to finish"
+        drive = missing_drive(job.local_source if job.is_upload else job.destination)
+        if drive:
+            return f"Waiting for {drive} to be plugged in"
+        return ""
+
+    # ---- queue management ---------------------------------------------
+    def find(self, job_id: str) -> Job | None:
+        return next((j for j in self.jobs if j.id == job_id), None)
+
+    def add(self, name: str, remote_path: str, is_dir: bool, destination: str,
+            total_bytes: int = 0, local_name: str | None = None) -> Job:
+        """Queue a download.  `local_name` is what the file or folder is called
+        on this computer (default: the last part of remote_path).  A name that
+        isn't safe as a single local file name (e.g. ".." or one containing a
+        line break) is refused: the job is added already failed, so the person
+        sees why."""
+        job = Job(
+            name=name,
+            remote_path=remote_path,
+            is_dir=is_dir,
+            destination=str(destination),
+            segments=self.settings.segments,
+            parallel=self.settings.parallel_files,
+            total_bytes=total_bytes,
+            local_name=local_name or "",
+        )
+        job.set_server(self.settings)
+        job.use_staging = self._staging_needed(job.destination)
+        job.staging_root = self.settings.staging_dir
+        self.jobs.append(job)
+        self.job_added.emit(job.id)
+        if not job.has_safe_local_name:
+            log.warning("refusing to download %r: unsafe local name %r",
+                        remote_path, job.local_name)
+            self._fail(job, UNSAFE_NAME)
+            return job
+        self._schedule_save()
+        return job
+
+    def add_upload(self, local_source: str, remote_path: str, is_dir: bool, *,
+                   overwrite: bool = False) -> Job:
+        """Queue an upload of the file or folder `local_source` (an absolute
+        path on this computer) to `remote_path`, the full path it gets on the
+        server (the window has already chosen a free name, or the person
+        chose Replace: `overwrite`).
+
+        The job is added at once in SIZING ("Getting ready") while a worker
+        thread measures it, then joins the queue like a download.  An unsafe
+        name at either end is refused the way add() refuses one: the job is
+        added already failed, with UNSAFE_UPLOAD_NAME.  So is a folder with an
+        unsafe name inside it, a link, or something that isn't a plain file
+        or folder, once measured.
+
+        overwrite=False never replaces anything: if the name has been taken
+        on the server meanwhile, the job fails with UPLOAD_TAKEN.
+        overwrite=True replaces a file, or uploads into an existing folder
+        replacing the files with the same names (nothing else there is
+        touched)."""
+        local_source = str(local_source or "")
+        remote_path = str(remote_path or "")
+        names_ok = upload_names_ok(local_source, remote_path)
+        if names_ok:                     # no "." or ".." in it: only slashes change
+            local_source = os.path.normpath(local_source)
+        remote_path = remote_path.rstrip("/") or remote_path
+        name = os.path.basename(local_source)
+        job = Job(
+            # The name it gets on the server: after "Keep both" that's
+            # "holiday (2).mkv", which is what the list should show.
+            name=posixpath.basename(remote_path) or name or remote_path,
+            remote_path=remote_path,
+            is_dir=bool(is_dir),
+            destination=posixpath.dirname(remote_path) or "/",
+            segments=self.settings.segments,
+            parallel=self.settings.parallel_files,
+            local_name=name,
+            direction="upload",
+            local_source=local_source,
+            overwrite=bool(overwrite),
+        )
+        job.set_server(self.settings)
+        self.jobs.append(job)
+        self.job_added.emit(job.id)
+        if not names_ok:
+            log.warning("refusing to upload %r to %r: unsafe name", local_source, remote_path)
+            self._fail(job, UNSAFE_UPLOAD_NAME)
+            return job
+        self._measure_upload(job)
+        self._schedule_save()
+        return job
+
+    def _measure_upload(self, job: Job) -> None:
+        """Put an upload into SIZING and have the worker thread measure it."""
+        job.phase = Phase.SIZING
+        job.waiting_reason = ""
+        if self._sizer is None:
+            self._sizer = UploadSizer(self)
+            self._sizer.measured.connect(self._on_upload_measured,
+                                         Qt.ConnectionType.QueuedConnection)
+        self.job_changed.emit(job.id)
+        self._sizer.request(job.id, job.local_source, job.is_dir)
+
+    def _on_upload_measured(self, job_id: str, found: UploadSource) -> None:
+        job = self.find(job_id)
+        if job is None or not job.is_upload:
+            return                          # removed meanwhile
+        if job.phase is not Phase.SIZING:
+            # Paused or cancelled while it was measured: just keep the size.
+            if not found.problem:
+                job.total_bytes = found.total
+                self.job_changed.emit(job.id)
+            return
+        if found.missing and missing_drive(job.local_source):
+            # On a drive that isn't plugged in: wait for it (_start_due).
+            job.phase = Phase.QUEUED
+        elif found.problem:
+            log.warning("job %s: not uploading %r: %s", job.id, job.local_source, found.problem)
+            self._fail(job, found.problem)
+            return
+        else:
+            job.total_bytes = found.total
+            job.phase = Phase.QUEUED
+        self.job_changed.emit(job.id)
+        self._schedule_save()
+
+    def remove(self, job_id: str) -> None:
+        """Take a job off the list (stopping it first), deleting its log and
+        its resume-state copies.  Downloaded data is left where it is."""
+        job = self.find(job_id)
+        if job is None:
+            return
+        if job.phase.is_active:
+            self.cancel(job_id)
+        self.jobs = [j for j in self.jobs if j.id != job_id]
+        self._forget(job)
+        self.job_removed.emit(job_id)
+        self._schedule_save()
+
+    def clear_finished(self) -> None:
+        """Remove every finished job in one pass, with one save."""
+        done = [j for j in self.jobs if j.phase is Phase.DONE]
+        if not done:
+            return
+        gone = {j.id for j in done}
+        self.jobs = [j for j in self.jobs if j.id not in gone]
+        for job in done:
+            self._forget(job)
+            self.job_removed.emit(job.id)
+        self._schedule_save()
+
+    # ---- the order of the queue ----------------------------------------
+    def move(self, job_ids: Iterable[str], where: str) -> bool:
+        """Move these jobs as one block, keeping their order: to the "top",
+        one place "up", one place "down" or to the "bottom" of the queue
+        (see moved_order: a block with gaps closes up; the ends stop it).
+        Ids not in the queue are ignored.  True if the order changed; then
+        order_changed is emitted and the queue saved (coalesced, like every
+        change).  ValueError for any other `where`."""
+        return self._reorder(moved_order(self.jobs, job_ids, where, key=_job_id))
+
+    def move_before(self, job_ids: Iterable[str], target_id: str | None) -> bool:
+        """Move these jobs as one block, keeping their order, to just before
+        the job `target_id`, or to the end of the queue for None: a drop in
+        the Transfers list.  Dropped on one of its own jobs the block stays
+        where it is; an unknown target moves nothing, unknown ids are
+        ignored.  True if the order changed (see move)."""
+        return self._reorder(moved_before(self.jobs, job_ids, target_id, key=_job_id))
+
+    def _reorder(self, jobs: list[Job]) -> bool:
+        if len(jobs) == len(self.jobs) and all(a is b for a, b in zip(jobs, self.jobs)):
+            return False
+        # A new list, never changed in place: a loop over the old one (in a
+        # slot of one of our signals, say) carries on safely.
+        self.jobs = jobs
+        self.order_changed.emit()
+        self._schedule_save()
+        return True
+
+    def _forget(self, job: Job) -> None:
+        self._meters.pop(job.id, None)
+        self._next_scan.pop(job.id, None)
+        self._scans.pop(job.id, None)
+        self._end_listing(job.id)
+        self._clashes.pop(job.id, None)
+        self._folding.pop(job.id, None)
+        self._close_log(job.id)
+        self._delete_log(job)
+        self._slow_fs.discard(job.id)
+        if job.is_upload:
+            self._forget_upload_run(job.id)
+            for cache in (self._ours, self._restart, self._restarted):
+                cache.discard(job.id)
+            self._short_retries.pop(job.id, None)
+        else:
+            remove_resume_backups(job.resume_dir)
+            # Its partial data in the staging area is nobody's now.  (A mover
+            # still finishing its chunk there removes it when it ends.)
+            if job.id not in self._draining:
+                remove_job_staging(job.staging_root, job.id)
+
+    def _forget_upload_run(self, job_id: str) -> None:
+        self._upload_meters.pop(job_id, None)
+        self._upload_modes.pop(job_id, None)
+        self._log_starts.pop(job_id, None)
+
+    # ---- sizing --------------------------------------------------------
+    def request_size(self, job: Job, backend) -> None:
+        if job.phase.is_terminal:
+            return                  # e.g. refused for an unsafe name
+        if job.is_upload:
+            # Measured here, on this computer; the server has nothing to measure yet.
+            if job.phase is not Phase.SIZING and not job.phase.is_active:
+                self._measure_upload(job)
+            return
+        job.phase = Phase.SIZING
+        self._pending_size.setdefault(job.remote_path, []).append(job.id)
+        self.job_changed.emit(job.id)
+        backend.recursive_size(job.remote_path)
+
+    def on_size_ready(self, remote_path: str, total: int) -> None:
+        for job_id in self._pending_size.pop(remote_path, []):
+            job = self.find(job_id)
+            if job is None:
+                continue
+            job.total_bytes = total
+            if job.phase is Phase.SIZING:
+                job.phase = Phase.QUEUED
+            self.job_changed.emit(job.id)
+        self._schedule_save()
+
+    def on_size_failed(self, remote_path: str, message: str) -> None:
+        for job_id in self._pending_size.pop(remote_path, []):
+            job = self.find(job_id)
+            if job is None:
+                continue
+            log.warning("could not size %r: %r", remote_path, message)
+            if job.phase is Phase.SIZING:
+                job.phase = Phase.QUEUED
+            self.job_changed.emit(job.id)
+
+    # ---- control -------------------------------------------------------
+    def enqueue_again(self, job_id: str) -> None:
+        """Resume / retry: put a stopped job back in line."""
+        job = self.find(job_id)
+        if job is None or job.phase.is_active:
+            return
+        if job.is_upload:
+            if job.phase is Phase.SIZING:
+                return
+            if not upload_names_ok(job.local_source, job.remote_path):
+                self._fail(job, UNSAFE_UPLOAD_NAME)     # e.g. a hand-edited queue file
+                return
+            job.error = ""
+            # Measured again: the file may have changed, gone, or (a folder)
+            # gained files whose names have to be checked.
+            self._measure_upload(job)
+            self._schedule_save()
+            return
+        job.error = ""
+        job.phase = Phase.QUEUED
+        # The destination may have been remounted as a different filesystem.
+        job.use_staging = self._staging_needed(job.destination)
+        job.staging_root = self.settings.staging_dir
+        self.job_changed.emit(job.id)
+        self._schedule_save()
+
+    def pause(self, job_id: str) -> None:
+        job = self.find(job_id)
+        if job is None:
+            return
+        if job.phase is Phase.MOVING:
+            self._stop_mover(job_id)
+            job.phase = Phase.PAUSED
+        elif job.phase is Phase.DOWNLOADING:
+            self._kill(job_id)
+            job.phase = Phase.PAUSED
+        elif job.phase in (Phase.QUEUED, Phase.SIZING):
+            job.phase = Phase.PAUSED
+        else:
+            return
+        job.speed = 0.0
+        job.eta = None
+        job.connections = 0
+        self._meters.pop(job_id, None)
+        self._next_scan.pop(job_id, None)
+        self._scans.pop(job_id, None)
+        if job.is_upload:
+            self._forget_upload_run(job_id)
+        self.job_changed.emit(job_id)
+        self._schedule_save()
+
+    def cancel(self, job_id: str) -> None:
+        job = self.find(job_id)
+        if job is None:
+            return
+        if job.phase is Phase.MOVING:
+            self._stop_mover(job_id)
+        else:
+            self._kill(job_id)
+        job.phase = Phase.CANCELLED
+        job.speed = 0.0
+        job.eta = None
+        job.connections = 0
+        self._meters.pop(job_id, None)
+        self._next_scan.pop(job_id, None)
+        self._scans.pop(job_id, None)
+        if job.is_upload:
+            self._forget_upload_run(job_id)
+        self.job_changed.emit(job_id)
+        self._schedule_save()
+
+    def pause_all(self) -> None:
+        for job in list(self.jobs):
+            if job.phase.is_active or job.phase in (Phase.QUEUED, Phase.SIZING):
+                self.pause(job.id)
+
+    def _kill(self, job_id: str) -> None:
+        """Terminate lftp and every ssh it spawned, as one process group."""
+        proc = self._procs.pop(job_id, None)
+        if proc is None:
+            return
+        try:
+            pgid = os.getpgid(proc.pid)
+        except OSError:
+            pgid = None
+        try:
+            if pgid is not None:
+                os.killpg(pgid, signal.SIGTERM)
+            else:
+                proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            try:
+                if pgid is not None:
+                    os.killpg(pgid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                log.warning("lftp for job %s would not die", job_id)
+        if proc.poll() is not None:
+            lftp.process_ended(proc.pid)
+        self._close_log(job_id)
+        self._slow_fs.discard(job_id)
+        self._end_listing(job_id)
+        self._clashes.pop(job_id, None)
+        self._folding.pop(job_id, None)
+        job = self.find(job_id)
+        if job is not None and not job.is_upload:     # uploads keep no resume state here
+            fixed = repair_resume_state(job.staged_payload, job.resume_dir)
+            if fixed:
+                log.info("job %s: restored %d resume state file(s)", job_id, fixed)
+
+    def _stop_mover(self, job_id: str) -> None:
+        """Ask a move to stop, without waiting for it on this (the GUI)
+        thread: it finishes its current chunk on its own, meanwhile its job
+        isn't started again (it is "draining"), and anything it still reports
+        is ignored.  Only shutdown() waits for it."""
+        mover = self._movers.pop(job_id, None)
+        if mover is None:
+            return
+        mover.cancel()
+        if mover.isFinished():
+            mover.deleteLater()     # else its own finished signal does it
+        else:
+            self._draining[job_id] = mover
+
+    # ---- starting work -------------------------------------------------
+    def _active_count(self) -> int:
+        return sum(1 for j in self.jobs if j.phase.is_active)
+
+    def _tick(self) -> None:
+        self._poll_running()
+        self._start_due()
+
+    def _start_due(self) -> None:
+        limit = max(1, int(self.settings.concurrent_jobs))
+        active = self._active_count()        # counted once, not once per job
+        held = self._held_until()            # "Starts at 23:00" while a set time is to come
+        for job in self.jobs:                # the queue order: the first waiting one goes first
+            if job.phase is not Phase.QUEUED:
+                continue
+            if not job.host and not job.protocol:
+                job.set_server(self.settings)  # made without one (older code paths)
+            # A job only starts for its own server, with that server's
+            # password; and doesn't download gigabytes only to fail at the
+            # end because the drive it's going to (an upload: comes from) has
+            # been unplugged.  It waits instead, saying what for.  Before a
+            # set time it waits for that (unless something else holds it up:
+            # that is said instead, as it needs doing first).
+            reason = self._waiting_for(job)
+            was_unplugged = job.waiting_reason.endswith("to be plugged in")
+            if held and not reason:
+                if job.is_upload and was_unplugged:
+                    self._measure_upload(job)   # plugged back in: measure it now, start later
+                    continue
+                reason = held
+            if reason != job.waiting_reason:
+                job.waiting_reason = reason
+                self.job_changed.emit(job.id)
+            if reason or active >= limit:
+                continue                        # (still says why the others wait)
+            if job.is_upload and was_unplugged:
+                self._measure_upload(job)       # plugged back in: measure what is there now
+                continue
+            self._start(job)
+            if job.phase.is_active:
+                active += 1
+
+    # ---- start at a set time -------------------------------------------
+    @property
+    def start_at(self) -> float | None:
+        """When what is waiting starts (seconds since the epoch), or None
+        when nothing is set."""
+        when = self.settings.scheduled_start
+        if isinstance(when, bool) or not isinstance(when, (int, float)):
+            return None
+        return float(when) if when > 0 and math.isfinite(when) else None
+
+    def schedule_start(self, when: float | None) -> None:
+        """Start what is waiting at `when` (seconds since the epoch) rather
+        than now.  None, or a time already past, clears the set time: what
+        waits starts at once (on the next tick).  Saved with the settings.
+        Running transfers carry on either way, and paused ones stay paused."""
+        value = 0.0
+        if when is not None and not isinstance(when, bool):
+            try:
+                value = float(when)
+            except (TypeError, ValueError):
+                value = 0.0
+            if not math.isfinite(value) or value <= self.now():
+                value = 0.0
+        if value == (self.start_at or 0.0):
+            return
+        self.settings.scheduled_start = value
+        self.settings.save()
+        log.info("start at a set time: %s", time.ctime(value) if value else "cleared")
+        self.schedule_changed.emit()
+        self._reword_waiting()
+
+    def _clear_schedule(self) -> None:
+        self.settings.scheduled_start = 0.0
+        self.settings.save()
+        self.schedule_changed.emit()
+
+    def _held_until(self) -> str:
+        """While a set time is still to come: what waiting jobs say ("Starts
+        at 23:00"), worked out once per tick.  When it has come, it is
+        cleared (and saved), schedule_reached says so, and '' lets the queue
+        start as usual."""
+        when = self.start_at
+        if when is None:
+            if self.settings.scheduled_start:       # 0 is the only "nothing set"
+                self.settings.scheduled_start = 0.0
+            return ""
+        now = self.now()
+        if now < when:
+            return scheduled_reason(when, now)
+        waiting = sum(1 for j in self.jobs if j.phase in (Phase.QUEUED, Phase.SIZING))
+        log.info("the set time has come: starting what waits (%d)", waiting)
+        self._clear_schedule()
+        self.schedule_reached.emit(waiting)
+        return ""
+
+    def _reword_waiting(self) -> None:
+        """Right after the set time changes, waiting jobs say so at once (the
+        next tick checks everything else again, and starts what is due)."""
+        when = self.start_at
+        held = scheduled_reason(when, self.now()) if when is not None else ""
+        for job in self.jobs:
+            if job.phase is not Phase.QUEUED:
+                continue
+            if job.waiting_reason and not is_scheduled_reason(job.waiting_reason):
+                continue                         # held up by something else first
+            if job.waiting_reason != held:
+                job.waiting_reason = held
+                self.job_changed.emit(job.id)
+
+    def resume_all(self) -> None:
+        """Resume every paused or stopped download."""
+        for job in list(self.jobs):
+            if job.phase in (Phase.PAUSED, Phase.CANCELLED):
+                self.enqueue_again(job.id)
+
+    def retry_all(self) -> None:
+        """Try every failed download again."""
+        for job in list(self.jobs):
+            if job.phase is Phase.FAILED:
+                self.enqueue_again(job.id)
+
+    def _script_args(self, job: Job, password: str | None) -> dict:
+        """build_script's arguments for `job`: its own server (which is the
+        one Settings point at, or it wouldn't be starting)."""
+        cert_der = None
+        if job.protocol in ("ftps", "ftps-implicit"):
+            # A certificate the user chose to trust (self-signed and the like);
+            # one a certificate authority vouches for needs no pin.
+            try:
+                cert_der = certs.pinned(job.host, int(job.port))
+            except (TypeError, ValueError):
+                cert_der = None
+        return dict(
+            protocol=job.protocol,
+            cert_der=cert_der,
+            host=job.host,
+            user=job.user,
+            port=job.port,
+            password=password,
+            remote_path=job.remote_path,
+            local_dir=str(job.work_dir),
+            local_name=job.local_name,
+            is_dir=job.is_dir,
+            segments=job.segments,
+            parallel=job.parallel,
+            verbose=self.settings.verbose_logging,
+        )
+
+    def _apply_current_tuning(self, job: Job) -> None:
+        """Settings › Advanced as they are now: the advice for a busy server
+        is to lower Connections per file, then press Try again."""
+        job.segments = self.settings.segments
+        job.parallel = self.settings.parallel_files
+
+    def _staging_needed(self, destination: str) -> bool:
+        """Download through the staging folder: for NTFS/exFAT/FAT, and for
+        a folder other users can change (lftp then never writes into it; only
+        the move does, without following links)."""
+        if needs_staging(destination):
+            return True
+        if shared_folder(destination):
+            log.info("downloading to %r through the staging folder: other users can change it",
+                     destination)
+            return True
+        return False
+
+    def _choose_work_dir(self, job: Job) -> None:
+        """Where lftp writes this time: the staging folder or the destination,
+        as _staging_needed says now.  But a job that has run before carries
+        on where its partial download is, so a change of rule (a newer
+        version staging network shares, the preparation folder moved, a
+        drive remounted) never starts it again from nothing, nor leaves a
+        half-written file under the real name for the move to step around.
+        Never kept: writing straight into a folder other users can change."""
+        was, was_root = job.use_staging, job.staging_root
+        want, root = self._staging_needed(job.destination), self.settings.staging_dir
+        if job.log_path and (was, was_root if was else "") != (want, root if want else "") \
+                and self._partial_at(job, was, was_root) \
+                and (was or not shared_folder(job.destination)):
+            log.info("job %s: carrying on %s, where its partial download is", job.id,
+                     "in the staging folder" if was else "at the destination")
+            want, root = was, was_root
+        job.use_staging, job.staging_root = want, root
+
+    @staticmethod
+    def _partial_at(job: Job, staged: bool, staging_root: str) -> bool:
+        """Is part of `job` already downloaded where lftp wrote it when
+        use_staging was `staged` (staging root `staging_root`)?"""
+        if staged:
+            if not staging_root:
+                return False
+            target = Path(staging_root) / job.id / job._payload_name
+        else:
+            target = job.final_payload
+        return os.path.lexists(target) or (
+            not job.is_dir and os.path.lexists(f"{target}{_STATUS}"))
+
+    def _claim_local_name(self, job: Job) -> None:
+        """"Never overwrites", checked again as a download first starts: the
+        name was free when it was queued, but if something has taken it since,
+        the download keeps both, under the first free "Name (2)" name, and says
+        so in job.note.  A job that has run before (it has a log) owns what
+        is there: its own partial download."""
+        if job.log_path or not os.path.lexists(job.final_payload):
+            return
+        dest = Path(job.destination)
+        old = job.local_name
+        new = free_name(old, job.is_dir, lambda name: os.path.lexists(dest / name))
+        job.local_name = new
+        job.note = (f"Saved as \u201c{shown_name(new)}\u201d: something called "
+                    f"\u201c{shown_name(old)}\u201d appeared in the folder after it was queued.")
+        log.info("job %s: %r is taken now; downloading as %r", job.id, old, new)
+        self.job_changed.emit(job.id)
+
+    def _space_problem(self, job: Job) -> str:
+        """'' if there's room, else a plain message.  What is left to fetch
+        has to fit where lftp writes; a staged download's destination then
+        has to take all of it (the move brings the whole payload over)."""
+        total = job.total_bytes
+        if total <= 0:
+            return ""
+        remaining = max(0, total - job.done_bytes)
+        if job.use_staging and job.staging_root \
+                and not same_filesystem(job.staging_root, job.destination):
+            checks = [("Staging area", job.staging_root, remaining),
+                      ("Destination", job.destination, total)]
+        else:
+            checks = [("Destination", job.destination, remaining)]
+        from .humanize import friendly_size
+        for label, path, need in checks:
+            required = int(need * HEADROOM)
+            if required <= 0:
+                continue
+            avail = free_bytes(path)
+            if avail < required:
+                return (f"{label} ({mount_point(path)}) has {friendly_size(avail)} free but "
+                        f"{friendly_size(required)} is needed.")
+        return ""
+
+    def _open_log(self, job: Job):
+        """The job's log, appended to, owner-only.  Raises OSError."""
+        LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = LOG_DIR / f"{job.id}.log"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+                     | os.O_CLOEXEC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        job.log_path = str(path)
+        return os.fdopen(fd, "a", buffering=1, encoding="utf-8", errors="replace")
+
+    def _start(self, job: Job) -> None:
+        if lftp.LFTP is None:
+            self._fail(job, LFTP_MISSING)
+            return
+        if not self.settings.is_configured:
+            self._fail(job, "No server connection is configured.")
+            return
+        if job.is_upload:
+            self._start_upload(job)
+            return
+        if not job.has_safe_local_name:
+            log.warning("job %s: not starting %r: unsafe local name %r",
+                        job.id, job.remote_path, job.local_name)
+            self._fail(job, UNSAFE_NAME)
+            return
+
+        self._apply_current_tuning(job)
+        # Re-evaluate staging in case the drive was remounted, unless the
+        # job's partial download is where it was going before.
+        self._choose_work_dir(job)
+
+        if not job.log_path and os.path.islink(job.final_payload):
+            self._fail(job, f"There's a link called {job.local_name} in the destination "
+                            "folder; it was left alone. Move it away and try again.")
+            return
+        self._claim_local_name(job)
+
+        if read_only(job.destination):
+            self._fail(job, READ_ONLY_DRIVE)
+            return
+        problem = self._space_problem(job)
+        if problem:
+            self._fail(job, problem)
+            return
+
+        if job.use_staging and job.staging_root:
+            problem = prepare_staging(Path(job.staging_root), job.work_dir)
+            if problem:
+                self._fail(job, problem)
+                return
+        else:
+            try:
+                job.work_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                self._fail(job, f"Cannot create {job.work_dir}: {exc}")
+                return
+        if os.path.islink(job.staged_payload):
+            self._fail(job, f"There's a link called {job.local_name} in the destination "
+                            "folder; it was left alone. Move it away and try again.")
+            return
+        # A crash or a kill we didn't see may have left a placeholder behind.
+        repair_resume_state(job.staged_payload, job.resume_dir)
+        if network_filesystem(job.work_dir):
+            self._slow_fs.add(job.id)          # measured every few seconds, not every second
+        else:
+            self._slow_fs.discard(job.id)
+
+        self._clashes.pop(job.id, None)
+        self._folding.pop(job.id, None)
+        if job.is_dir:
+            # Listed again at every start: the server's folder may have changed.
+            key = name_folding(job.work_dir)
+            if key is not None:
+                self._folding[job.id] = key
+                self._start_listing(job)
+                return
+        self._start_download(job)
+
+    def _start_download(self, job: Job) -> None:
+        """Start lftp on the download itself (after the listing, if any)."""
+        clashes = self._clashes.get(job.id, [])
+        if clashes:
+            # pget doesn't make the folders its file goes in.
+            try:
+                for clash in lftp.clash_plan(clashes).fetched:
+                    job.staged_payload.joinpath(*clash.local[:-1]).mkdir(parents=True,
+                                                                        exist_ok=True)
+            except (OSError, ValueError) as exc:
+                self._fail(job, f"Cannot create a folder in {job.staged_payload}: {exc}")
+                return
+        # The password this session signed in with (None when the key worked),
+        # independent of the saved preference: with "Automatic" sign-in a
+        # refused key falls back to a password for this session only.  Never
+        # another server's (_start_due only starts this server's jobs).
+        password = self._password_for(job)
+        try:
+            script = lftp.build_script(**self._script_args(job, password), clashes=clashes)
+            shown = lftp.script_for_log(**self._script_args(job, password), clashes=clashes)
+            # Local paths may hold bytes that aren't UTF-8; pass them as-is.
+            script_bytes = script.encode("utf-8", "surrogateescape")
+        except ValueError as exc:       # ScriptError, or an unencodable path
+            log.warning("job %s: not starting %r: %s", job.id, job.remote_path, exc)
+            self._fail(job, str(exc) if isinstance(exc, lftp.ScriptError) else UNSAFE_NAME)
+            return
+        if self._launch(job, script_bytes, shown, "download") is None:
+            return
+        log.info("job %s started: lftp pid %s", job.id, self._procs[job.id].pid)
+
+    def _start_listing(self, job: Job) -> None:
+        """List the folder first (lftp.build_list_script), into a private
+        file of its own; _after_listing goes on from there."""
+        args = self._script_args(job, self._password_for(job))
+        args = {k: args[k] for k in ("protocol", "cert_der", "host", "user", "port", "password",
+                                     "remote_path", "verbose")}
+        try:
+            script = lftp.build_list_script(**args)
+            shown = lftp.list_script_for_log(**args)
+            script_bytes = script.encode("utf-8", "surrogateescape")
+        except ValueError as exc:
+            log.warning("job %s: not listing %r: %s", job.id, job.remote_path, exc)
+            self._fail(job, str(exc) if isinstance(exc, lftp.ScriptError) else UNSAFE_NAME)
+            return
+        path = LOG_DIR / f"{job.id}.list"
+        try:
+            ensure_dirs()
+            LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+                         | os.O_CLOEXEC, 0o600)
+        except OSError as exc:
+            self._fail(job, f"Cannot open a listing file for this download: {exc}")
+            return
+        self._listings[job.id] = path
+        with os.fdopen(fd, "wb") as listing:
+            proc = self._launch(job, script_bytes, shown, "download", stdout=listing)
+        if proc is None:
+            self._end_listing(job.id)
+            return
+        log.info("job %s: listing the folder first (this drive can't tell some names apart): "
+                 "lftp pid %s", job.id, proc.pid)
+
+    def _end_listing(self, job_id: str) -> None:
+        """Forget the job's listing and remove its file."""
+        path = self._listings.pop(job_id, None)
+        if path is not None:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    def _after_listing(self, job: Job, code: int) -> None:
+        """The listing lftp has ended: download the folder with the names
+        that clash saved under new ones, or fail as a download would."""
+        path = self._listings.get(job.id)
+        lines: list[str] = []
+        if path is not None:
+            try:
+                with open(path, "rb") as fh:
+                    lines = [raw.decode("utf-8", "surrogateescape") for raw in fh]
+            except OSError as exc:
+                log.warning("job %s: could not read the listing: %s", job.id, exc)
+                code = code or 1
+        self._end_listing(job.id)
+        self._log_starts.pop(job.id, None)
+        if code != 0:
+            tail = self._log_tail(job)
+            self._fail(job, f"lftp exited with status {code}. {tail}".strip())
+            return
+        entries = lftp.parse_listing(lines, job.remote_path)
+        clashes = find_clashes(entries, self._folding.get(job.id, fold_key))
+        plan = lftp.clash_plan(clashes)
+        if not left_out_exactly(plan, entries):
+            log.warning("job %s: a name to leave out can't be told apart from others", job.id)
+            self._fail(job, CLASH_UNSAFE)
+            return
+        if clashes:
+            log.info("job %s: %d name(s) inside are saved under new names, %d left out",
+                     job.id, len(plan.fetched), len(plan.left_out))
+        self._clashes[job.id] = clashes
+        self._start_download(job)
+
+    def _launch(self, job: Job, script_bytes: bytes, shown: str, noun: str,
+                stdout=None) -> subprocess.Popen | None:
+        """Open the job's log, write `shown` (the script without the password)
+        to it, start lftp with the script on its stdin, and mark the job
+        running.  None (the job failed) if lftp couldn't be started.  lftp's
+        output goes to the log, or its standard output to `stdout`."""
+        try:
+            ensure_dirs()
+            handle = self._open_log(job)
+        except OSError as exc:
+            self._fail(job, f"Cannot open log for this {noun}: {exc}")
+            return None
+        handle.write(
+            f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} starting {job.name!r} ===\n"
+            f"{shown}\n"
+        )
+        self._logs[job.id] = handle
+        # lftp's own output starts here; a failure is read from here on, so
+        # the script's own lines (with the item's names) never are.
+        try:
+            handle.flush()
+            self._log_starts[job.id] = os.fstat(handle.fileno()).st_size
+        except OSError:
+            self._log_starts.pop(job.id, None)
+
+        try:
+            proc = subprocess.Popen(
+                lftp.launch_argv(),
+                env=lftp.launch_env(job.protocol, job.is_upload),
+                stdout=handle if stdout is None else stdout,
+                stderr=handle,
+                # The script (with the password) goes in through a pipe:
+                # never a file, never the command line.
+                stdin=subprocess.PIPE,
+                # Own process group, so Pause/Cancel can take down lftp and
+                # all of its ssh children in one signal.
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._close_log(job.id)
+            self._fail(job, f"Could not start lftp: {exc}")
+            return None
+        self._procs[job.id] = proc
+        lftp.process_started(proc.pid)
+        try:
+            proc.stdin.write(script_bytes)
+            proc.stdin.close()
+        except OSError as exc:          # lftp died at once (BrokenPipeError)
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            self._kill(job.id)
+            self._fail(job, f"Could not start lftp: {exc}")
+            return None
+
+        self._meters[job.id] = RateMeter()
+        job.phase = Phase.DOWNLOADING
+        job.error = ""
+        self.job_changed.emit(job.id)
+        self._schedule_save()
+        return proc
+
+    @staticmethod
+    def _connections(job: Job, pid: int) -> int:
+        if job.protocol == "sftp":
+            return count_ssh_children(pid)
+        try:
+            return count_ftp_connections(pid, int(job.port))
+        except (TypeError, ValueError):
+            return 0
+
+    # ---- uploads -------------------------------------------------------
+    def _target_is_ours(self, job: Job) -> bool:
+        """Whether an earlier attempt made the upload's target on the server
+        its own (lftp printed UPLOAD_STARTED_MARK into the job's log), so
+        this attempt continues it instead of checking the name is free."""
+        if job.id in self._ours:
+            return True
+        if _log_contains(job, lftp.UPLOAD_STARTED_MARK.encode()):
+            self._ours.add(job.id)
+            return True
+        return False
+
+    def upload_mode(self, job: Job) -> str:
+        """The lftp.UPLOAD_MODES the next attempt at `job` runs in."""
+        ours = self._target_is_ours(job)
+        if ours and not job.is_dir and job.id in self._restart:
+            return "restart"
+        if ours:
+            return "continue"
+        return "replace" if job.overwrite else "new"
+
+    def _upload_script_args(self, job: Job, password: str | None, mode: str) -> dict:
+        args = self._script_args(job, password)
+        for key in ("local_dir", "local_name", "segments"):
+            del args[key]
+        args.update(local_path=job.local_source, mode=mode, overwrite=job.overwrite)
+        return args
+
+    def _start_upload(self, job: Job) -> None:
+        if not upload_names_ok(job.local_source, job.remote_path):
+            log.warning("job %s: not uploading %r to %r: unsafe name",
+                        job.id, job.local_source, job.remote_path)
+            self._fail(job, UNSAFE_UPLOAD_NAME)
+            return
+        # Measured a moment ago, but check the item is still what it was.
+        st = _lstat(Path(job.local_source))
+        if st is None:
+            self._fail(job, UPLOAD_MISSING)
+            return
+        if stat.S_ISLNK(st.st_mode):
+            self._fail(job, UPLOAD_LINK)
+            return
+        if not (stat.S_ISDIR(st.st_mode) if job.is_dir else stat.S_ISREG(st.st_mode)):
+            self._fail(job, UPLOAD_NOT_PLAIN)
+            return
+
+        self._apply_current_tuning(job)
+        mode = self.upload_mode(job)
+        password = self._password_for(job)
+        try:
+            args = self._upload_script_args(job, password, mode)
+            script = lftp.build_upload_script(**args)
+            shown = lftp.upload_script_for_log(**args)
+            script_bytes = script.encode("utf-8", "surrogateescape")
+        except ValueError as exc:       # ScriptError, or an unencodable path
+            log.warning("job %s: not uploading %r: %s", job.id, job.local_source, exc)
+            self._fail(job, str(exc) if isinstance(exc, lftp.ScriptError) else UNSAFE_UPLOAD_NAME)
+            return
+        proc = self._launch(job, script_bytes, shown, "upload")
+        if proc is None:
+            return
+        self._restart.discard(job.id)
+        self._upload_modes[job.id] = mode
+        self._upload_meters[job.id] = UploadMeter(job.local_source, job.is_dir,
+                                                  base=job.done_bytes, pid=proc.pid)
+        log.info("job %s started (upload, %s): lftp pid %s", job.id, mode, proc.pid)
+
+    def _poll_upload(self, job: Job, now: float) -> None:
+        proc = self._procs.get(job.id)
+        if proc is None:
+            job.phase = Phase.PAUSED
+            self.job_changed.emit(job.id)
+            return
+        meter = self._upload_meters.get(job.id)
+        if meter is None:
+            meter = self._upload_meters[job.id] = UploadMeter(
+                job.local_source, job.is_dir, base=job.done_bytes)
+        self._cap_log(job)
+        done = meter.sample(proc.pid)
+        if job.total_bytes > 0:
+            done = min(done, job.total_bytes)
+        job.done_bytes = done
+        rate = self._meters.setdefault(job.id, RateMeter())
+        job.speed = rate.update(done, now)
+        job.eta = rate.eta(done, job.total_bytes)
+        job.connections = self._connections(job, proc.pid)
+        code = proc.poll()
+        if code is None:
+            self.job_changed.emit(job.id)
+            return
+
+        # lftp exited.
+        self._procs.pop(job.id, None)
+        lftp.process_ended(proc.pid)
+        self._close_log(job.id)
+        job.speed = 0.0
+        job.eta = None
+        job.connections = 0
+        mode = self._upload_modes.get(job.id, "")
+        output = self._upload_output(job)
+        tail = "" if code in (0, lftp.UPLOAD_TAKEN_EXIT) else self._upload_log_tail(job, output)
+        self._forget_upload_run(job.id)
+        short = self._short_upload(job, output) if code == 0 and not job.is_dir else ""
+        if code != 0 and not job.is_dir and self._sent_then_gone(output):
+            # `put` succeeded; only the size check afterwards failed because
+            # the file was already gone: the server (or a program on it) took
+            # it away as soon as it arrived.  Sending it again would send it
+            # twice.
+            log.info("job %s: uploaded; the server moved it away at once", job.id)
+            job.note = ("The server took the file away as soon as it arrived "
+                        "(a folder another program watches, for example).")
+            code, tail = 0, ""
+        if code == 0 and not short:
+            job.done_bytes = job.total_bytes or job.done_bytes
+            self._short_retries.pop(job.id, None)
+            self._succeed(job)
+        elif short:
+            # The server confirmed the upload but has a different size.
+            tries = self._short_retries.get(job.id, 0)
+            if short == "less" and tries < SHORT_RETRIES:
+                log.warning("job %s: the server has less than was sent; sending the rest", job.id)
+                self._short_retries[job.id] = tries + 1
+                self._measure_upload(job)          # then continues (`put -c`)
+            else:
+                self._fail(job, UPLOAD_SIZE_DIFFERS)
+        elif code == lftp.UPLOAD_TAKEN_EXIT:
+            self._fail(job, UPLOAD_TAKEN)
+        elif (mode == "continue" and not job.is_dir and _LFTP_GREW in tail.lower()
+              and job.id not in self._restarted):
+            # `put -c` found the server already has as much as this computer
+            # (it was sent in full just as it was paused, or the file here
+            # got shorter).  It is this job's own file: send it again whole.
+            log.info("job %s: can't continue the upload; sending it again from the start", job.id)
+            self._restarted.add(job.id)
+            self._restart.add(job.id)
+            self._measure_upload(job)
+        else:
+            self._fail(job, f"lftp exited with status {code}. {tail}".strip())
+
+    def _run_output(self, job: Job) -> list[str]:
+        """All the lines lftp wrote in this attempt, bytes that aren't UTF-8
+        kept (surrogateescape); [] when they can't all be read: the log was
+        trimmed while it ran, or is longer than LOG_TAIL_BYTES."""
+        start = self._log_starts.get(job.id)
+        if not job.log_path or start is None:
+            return []
+        try:
+            with open(job.log_path, "rb") as fh:
+                size = fh.seek(0, os.SEEK_END)
+                if size - start > LOG_TAIL_BYTES:
+                    return []
+                fh.seek(start)
+                data = fh.read()
+        except OSError:
+            return []
+        if start == 0 and data.startswith(b"[earlier lines were removed"):
+            return []
+        return data.decode("utf-8", "surrogateescape").splitlines()
+
+    def _upload_output(self, job: Job) -> list[str]:
+        """The lines lftp wrote in this attempt (the end of them: at most
+        LOG_TAIL_BYTES), never the copy of the script before them."""
+        if not job.log_path or job.id not in self._log_starts:
+            return []
+        start = self._log_starts[job.id]
+        try:
+            with open(job.log_path, "rb") as fh:
+                size = fh.seek(0, os.SEEK_END)
+                begin = max(start, size - LOG_TAIL_BYTES)
+                fh.seek(begin)
+                data = fh.read()
+        except OSError:
+            return []
+        rows = data.decode("utf-8", "replace").splitlines()
+        if begin > start and rows:
+            rows = rows[1:]                  # the first line was cut part-way
+        return rows
+
+    @staticmethod
+    def _upload_log_tail(job: Job, output: list[str], lines: int = 3) -> str:
+        """The last few lines of `output`, without the expected complaints of
+        the script's own checks (`find` saying the name is free, `rm -f`
+        finding nothing to delete) and without its own marker."""
+        keep = [ln.strip() for ln in output
+                if ln.strip() and not ln.startswith(("find: ", "rm: "))
+                and ln.strip() not in (lftp.UPLOAD_STARTED_MARK, lftp.UPLOAD_SENT_MARK)]
+        return " | ".join(keep[-lines:])
+
+    @staticmethod
+    def _sent_then_gone(output: list[str]) -> bool:
+        """Did `put` finish (the sent mark) with nothing going wrong after it
+        but the size check finding no file there?"""
+        rows = [ln.strip() for ln in output if ln.strip()]
+        if lftp.UPLOAD_SENT_MARK not in rows:
+            return False
+        after = rows[len(rows) - 1 - rows[::-1].index(lftp.UPLOAD_SENT_MARK) + 1:]
+        return bool(after) and all(ln.startswith("du: ") and "no such file" in ln.lower()
+                                   for ln in after)
+
+    @staticmethod
+    def _short_upload(job: Job, output: list[str]) -> str:
+        """'' if the size the server reported for a single-file upload (`du
+        -b`, lftp.uploaded_size) is the file's size here, or wasn't reported;
+        'less' or 'more' otherwise."""
+        got = lftp.uploaded_size("\n".join(output), job.remote_path)
+        st = _lstat(Path(job.local_source))
+        if got is None or st is None or got == st.st_size:
+            return ""
+        log.warning("job %s: the server has %d bytes, this computer %d", job.id, got, st.st_size)
+        return "less" if got < st.st_size else "more"
+
+    # ---- polling -------------------------------------------------------
+    def _background_scan(self, job: Job, target: Path, now: float):
+        """For a download to a network share: the result of the measurement
+        started earlier, once it has finished, else None; and the next one
+        started every few seconds, one at a time.  Nothing here waits."""
+        got = None
+        running = self._scans.get(job.id)
+        if running is not None and running.done:
+            del self._scans[job.id]
+            if running.target == target:
+                got = running.result
+        if job.id not in self._scans and now >= self._next_scan.get(job.id, 0.0):
+            self._scans[job.id] = BackgroundScan(target)
+            self._next_scan[job.id] = now + BIG_TREE_SCAN_S
+        return got
+
+    def _poll_running(self) -> None:
+        now = time.monotonic()
+        for job in list(self.jobs):
+            if job.phase is not Phase.DOWNLOADING:
+                continue
+            if job.is_upload:
+                self._poll_upload(job, now)
+                continue
+            proc = self._procs.get(job.id)
+            target = job.staged_payload
+            # One pass gives both the bytes on disk and lftp's status files.
+            # A download of thousands of files is measured every few seconds.
+            scan = None
+            read = None                    # status files read by a BackgroundScan
+            if job.id in self._slow_fs:
+                got = self._background_scan(job, target, now)
+                if got is not None:
+                    scan, read = got
+            elif now >= self._next_scan.get(job.id, 0.0):
+                scan = scan_payload(target)
+                slow = scan.files > BIG_TREE_FILES
+                self._next_scan[job.id] = now + (BIG_TREE_SCAN_S if slow else 0.0)
+            if scan is not None:
+                job.done_bytes = scan.done_bytes
+                meter = self._meters.setdefault(job.id, RateMeter())
+                job.speed = meter.update(job.done_bytes, now)
+                job.eta = meter.eta(job.done_bytes, job.total_bytes)
+
+            if proc is None:
+                job.phase = Phase.PAUSED
+                self._next_scan.pop(job.id, None)
+                self._scans.pop(job.id, None)
+                self.job_changed.emit(job.id)
+                continue
+
+            job.connections = self._connections(job, proc.pid)
+            self._cap_log(job)
+            if read is not None:
+                save_resume_state(target, job.resume_dir, read)
+            elif scan is not None:
+                protect_resume_state(target, job.resume_dir, scan.status_files)
+            code = proc.poll()
+            if code is None:
+                self.job_changed.emit(job.id)
+                continue
+
+            # lftp exited.
+            self._procs.pop(job.id, None)
+            lftp.process_ended(proc.pid)
+            self._next_scan.pop(job.id, None)
+            self._scans.pop(job.id, None)
+            self._close_log(job.id)
+            job.speed = 0.0
+            job.eta = None
+            job.connections = 0
+            if job.id in self._listings:
+                self._after_listing(job, code)
+                continue
+
+            skipped = (unsaveable_names(self._run_output(job), str(job.staged_payload))
+                       if code == 1 and job.is_dir else [])
+            self._log_starts.pop(job.id, None)
+            if code == 0:
+                self._after_download(job)
+            elif skipped:
+                log.warning("job %s: this drive can't store %d name(s) inside; done without them",
+                            job.id, len(skipped))
+                self._after_download(job, skipped)
+            else:
+                tail = self._log_tail(job)
+                self._fail(job, f"lftp exited with status {code}. {tail}".strip())
+
+    def _after_download(self, job: Job, skipped: list[str] | None = None) -> None:
+        drop_resume_state(job.staged_payload, job.resume_dir)
+        if skipped:
+            job.note = _with_note(job.note, unsaveable_note(skipped))
+        plan = lftp.clash_plan(self._clashes.pop(job.id, []))
+        job.note = _with_note(job.note, clash_note(plan.fetched))
+        job.note = _with_note(job.note, left_out_note(plan.left_out))
+        key = self._folding.pop(job.id, None)
+        if job.is_dir:
+            # lftp names what is inside exactly as the server does; nothing
+            # that could be misused stays (before the move, before Done).
+            renamed = make_names_safe(job.staged_payload, key)
+            if renamed:
+                shown = "; ".join(f"\u201c{old}\u201d \u2192 \u201c{new}\u201d"
+                                  for old, new in renamed[:3])
+                more = f" and {len(renamed) - 3} more" if len(renamed) > 3 else ""
+                many = len(renamed) > 1
+                changed = (f"{len(renamed)} name{'s' if many else ''} inside had characters "
+                           f"that could be misused, so {'they were' if many else 'it was'} "
+                           f"changed: {shown}{more}.")
+                job.note = _with_note(job.note, changed)
+        if not job.use_staging:
+            job.done_bytes = job.total_bytes or job.done_bytes
+            self._succeed(job)
+            return
+        st = _lstat(job.staged_payload)
+        if st is None:
+            self._fail(job, f"lftp reported success but {job.staged_payload} is missing.")
+            return
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            self._fail(job, "The download isn't a plain file or folder, so it wasn't moved.")
+            return
+
+        job.phase = Phase.MOVING
+        job.move_total = _tree_size(job.staged_payload)
+        job.move_done = 0
+        self.job_changed.emit(job.id)
+
+        mover = MoveWorker(job, self)
+        mover.finished.connect(self._on_mover_ended)    # QThread's own signal
+        mover.finished.connect(mover.deleteLater)
+        mover.progressed.connect(self._on_move_progress)
+        mover.finished_ok.connect(self._on_move_done)
+        mover.finished_error.connect(self._on_move_failed)
+        self._movers[job.id] = mover
+        mover.start()
+
+    def _current_mover(self, job_id: str) -> bool:
+        """Whether the signal being handled comes from the job's current
+        mover (not one stopped earlier and still draining)."""
+        sender = self.sender()
+        return sender is None or self._movers.get(job_id) is sender
+
+    def _on_move_progress(self, job_id: str, moved: int) -> None:
+        job = self.find(job_id)
+        if job is None or not self._current_mover(job_id):
+            return
+        job.move_done = moved
+        self.job_changed.emit(job_id)
+
+    def _on_move_done(self, job_id: str) -> None:
+        mover = self.sender()
+        job = self.find(job_id)
+        if not self._current_mover(job_id):
+            # A stopped mover that had in fact finished (a one-step rename
+            # can't be stopped half-way): the download is complete at its
+            # destination, whatever was pressed meanwhile.
+            if job is not None and not job.phase.is_active:
+                self._finish_move(job, mover)
+            return
+        self._movers.pop(job_id, None)
+        if job is not None:
+            self._finish_move(job, mover)
+
+    def _finish_move(self, job: Job, mover) -> None:
+        final = getattr(mover, "final_name", "") or job.local_name
+        if final != job.local_name:
+            job.note = _with_note(job.note, (
+                f"Saved as \u201c{shown_name(final)}\u201d: something called "
+                f"\u201c{shown_name(job.local_name)}\u201d was already in the folder."))
+            log.info("job %s: kept both; saved as %r", job.id, final)
+            job.local_name = final
+        inside = getattr(mover, "renamed_inside", None)
+        if inside:
+            job.note = _with_note(job.note, moved_names_note(inside))
+            log.info("job %s: %d item(s) inside saved under new names on a drive that "
+                     "ignores case", job.id, len(inside))
+        job.move_done = job.move_total
+        job.done_bytes = job.total_bytes or job.done_bytes
+        self._succeed(job)
+
+    def _on_move_failed(self, job_id: str, message: str) -> None:
+        if not self._current_mover(job_id):
+            return                          # a stopped mover's last word
+        self._movers.pop(job_id, None)
+        job = self.find(job_id)
+        # Pausing or removing a download mid-move stops the mover, whose
+        # "cancelled" report arrives afterwards; that isn't a failure.
+        if job is not None and job.phase is Phase.MOVING:
+            self._fail(job, message)
+
+    def _on_mover_ended(self) -> None:
+        """A mover's thread ended: if it was draining, its job may start again,
+        and if its job was removed meanwhile, its staging folder goes now."""
+        mover = self.sender()
+        job_id = getattr(mover, "job_id", None)
+        if job_id is None or self._draining.get(job_id) is not mover:
+            return
+        del self._draining[job_id]
+        if self.find(job_id) is None:
+            remove_job_staging(getattr(mover, "staging_root", ""), job_id)
+
+    # ---- outcomes ------------------------------------------------------
+    def _succeed(self, job: Job) -> None:
+        job.phase = Phase.DONE
+        job.error = ""
+        self.job_changed.emit(job.id)
+        self.job_finished.emit(job.id, True, "")
+        self._schedule_save()
+
+    def _fail(self, job: Job, message: str) -> None:
+        job.phase = Phase.FAILED
+        job.error = message
+        job.speed = 0.0
+        job.eta = None
+        job.connections = 0
+        log.warning("job %s failed: %r", job.id, message)
+        self.job_changed.emit(job.id)
+        self.job_finished.emit(job.id, False, message)
+        self._schedule_save()
+
+    def _log_tail(self, job: Job, lines: int = 3) -> str:
+        """The last few lines of the job's log (only its end is read: a
+        verbose log can run to tens of megabytes)."""
+        if not job.log_path:
+            return ""
+        try:
+            with open(job.log_path, "rb") as fh:
+                size = fh.seek(0, os.SEEK_END)
+                fh.seek(max(0, size - LOG_TAIL_BYTES))
+                data = fh.read()
+        except OSError:
+            return ""
+        rows = data.decode("utf-8", "replace").splitlines()
+        if size > LOG_TAIL_BYTES:
+            rows = rows[1:]                  # the first line was cut part-way
+        tail = [ln.strip() for ln in rows if ln.strip()][-lines:]
+        return " | ".join(tail)
+
+    def _cap_log(self, job: Job) -> None:
+        """Keep a running job's log under LOG_MAX_BYTES (debug 3 writes a lot):
+        past it, only its last LOG_KEEP_BYTES stay.  lftp appends (O_APPEND),
+        so it carries on at the new end.  An upload's mark that its target is
+        its own is kept."""
+        handle = self._logs.get(job.id)
+        if handle is None:
+            return
+        try:
+            fd = handle.fileno()
+            if os.fstat(fd).st_size <= LOG_MAX_BYTES:
+                return
+            handle.flush()
+            rfd = os.open(LOG_DIR / f"{job.id}.log", _NOFOLLOW_READ)   # ours is write-only
+            with os.fdopen(rfd, "rb") as fh:
+                data = fh.read()
+        except (OSError, ValueError):
+            return
+        cut = data.find(b"\n", max(0, len(data) - LOG_KEEP_BYTES))
+        if cut < 0:
+            return
+        head, tail = data[:cut + 1], data[cut + 1:]
+        keep = [b"[earlier lines were removed to keep this log small]\n"]
+        mark = lftp.UPLOAD_STARTED_MARK.encode()
+        if mark in head:
+            keep.append(mark + b"\n")
+        try:
+            os.ftruncate(fd, 0)
+            os.write(fd, b"".join(keep) + tail)          # O_APPEND: at the (new) end
+        except OSError as exc:
+            log.debug("could not trim the log of job %s: %s", job.id, exc)
+            return
+        if job.id in self._log_starts:
+            self._log_starts[job.id] = 0
+
+    def _close_log(self, job_id: str) -> None:
+        handle = self._logs.pop(job_id, None)
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _delete_log(job: Job) -> None:
+        """Delete a job's log.  Only files in the app's own log folders: the
+        path saved in the queue is never trusted beyond that."""
+        candidates = {LOG_DIR / f"{job.id}.log"}
+        if job.log_path:
+            saved = Path(job.log_path)
+            if saved.parent in (LOG_DIR, LEGACY_LOG_DIR):
+                candidates.add(saved)
+        for path in candidates:
+            if _is_regular(path):
+                try:
+                    path.unlink()
+                except OSError as exc:
+                    log.warning("could not delete %s: %s", path, exc)
+
+    # ---- persistence ---------------------------------------------------
+    def _schedule_save(self) -> None:
+        self._save_timer.start()
+
+    def _queue_text(self) -> str:
+        return json.dumps({"version": 1, "jobs": [j.to_dict() for j in self.jobs]}, indent=2)
+
+    def save(self) -> None:
+        """Write the queue now, on this thread (changes made through the
+        manager are saved by themselves, SAVE_DELAY_MS later, on the writer's
+        thread)."""
+        self._save_timer.stop()
+        self._writer.write_now(self._queue_text())
+
+    def _save_soon(self) -> None:
+        """The save timer: the state is taken here, written off this thread."""
+        self._writer.submit(self._queue_text())
+
+    def _keep_bad_queue(self) -> None:
+        """Keep a copy of a queue file that couldn't be read in full, as
+        queue.json.bad, before the next save replaces it."""
+        try:
+            shutil.copyfile(QUEUE_FILE, QUEUE_FILE.with_name(QUEUE_FILE.name + ".bad"))
+            os.chmod(QUEUE_FILE.with_name(QUEUE_FILE.name + ".bad"), 0o600)
+        except OSError as exc:
+            log.warning("could not keep a copy of the queue file: %s", exc)
+
+    def load(self) -> None:
+        """Read the saved queue.  An entry that can't be read is left out
+        (and the file kept as queue.json.bad); a file that can't be read at
+        all leaves the queue empty.  Neither stops the app starting.
+
+        Anything that was under way or waiting comes back paused, except
+        when a set time to start at is kept (Settings.scheduled_start): what
+        was waiting for it waits again, and if the time passed while the app
+        was closed, the set time is cleared and it starts now."""
+        waited = self._load_queue()
+        when = self.start_at
+        if when is None:
+            if self.settings.scheduled_start:
+                self.settings.scheduled_start = 0.0     # not a time: forget it
+            return
+        if when <= self.now():
+            log.info("the set time passed while the app was closed: starting what waited (%d)",
+                     len(waited))
+            self._clear_schedule()
+        for job_id in waited:
+            self.enqueue_again(job_id)    # measured again first if it's an upload
+        self._reword_waiting()            # "Starts at 23:00" from the start
+
+    def _load_queue(self) -> list[str]:
+        """load()'s reading of the queue file.  Returns the ids of the jobs
+        that were waiting (or getting ready) when it was saved."""
+        if not QUEUE_FILE.exists():
+            self._housekeeping()
+            return []
+        try:
+            payload = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
+            entries = payload["jobs"] if isinstance(payload, dict) else None
+            if not isinstance(entries, list):
+                raise ValueError("no list of jobs")
+        except (OSError, ValueError, KeyError) as exc:
+            log.warning("could not read queue: %s", exc)
+            self._keep_bad_queue()
+            return []
+        jobs: list[Job] = []
+        waited: list[str] = []
+        for raw in entries:
+            try:
+                job = Job.from_dict(raw)
+            except (ValueError, TypeError) as exc:
+                log.warning("left out a queue entry that can't be read: %s", exc)
+                continue
+            if not (isinstance(raw, dict) and isinstance(raw.get("host"), str)):
+                job.set_server(self.settings)    # saved before jobs knew their server
+            if raw.get("phase") in (Phase.QUEUED.value, Phase.SIZING.value) \
+                    and job.phase is Phase.PAUSED:
+                waited.append(job.id)
+            jobs.append(job)
+        if len(jobs) != len(entries):
+            self._keep_bad_queue()
+        self.jobs = jobs
+        for job in self.jobs:
+            # Logs moved from where older versions kept them.
+            if job.log_path and Path(job.log_path).parent != LOG_DIR:
+                moved = LOG_DIR / Path(job.log_path).name
+                if moved.exists():
+                    job.log_path = str(moved)
+            # Recover progress already on disk, so a job shows where it really
+            # got to before it is resumed.  Cancelled and failed jobs keep their
+            # partial data too (Resume / Retry continue from it), so they are
+            # included.  (An upload's progress is on the server: it keeps the
+            # figure it had, and nothing on this computer is looked at.)
+            if job.phase is not Phase.DONE and not job.is_upload:
+                job.done_bytes = scan_payload(job.staged_payload).done_bytes
+        self._housekeeping()
+        self.jobs_reset.emit()
+        return waited
+
+    def _housekeeping(self) -> None:
+        """At startup: prune job logs older than LOG_MAX_AGE (except those of
+        jobs still listed), resume-state copies of jobs no longer listed, and
+        their folders in the staging area.  A folder listing left by a run
+        that ended without cleaning up (_start_listing) goes too: nothing is
+        being listed yet."""
+        keep = {j.id for j in self.jobs}
+        prune_staging(Path(self.settings.staging_dir), keep)
+        cutoff = time.time() - LOG_MAX_AGE
+        try:
+            with os.scandir(LOG_DIR) as entries:
+                for entry in entries:
+                    if entry.name.endswith(".list") and _ID.match(entry.name[:-5]):
+                        try:
+                            if entry.is_file(follow_symlinks=False):
+                                os.unlink(entry.path)
+                        except OSError:
+                            pass
+                        continue
+                    if not entry.name.endswith(".log") or entry.name[:-4] in keep:
+                        continue
+                    try:
+                        if entry.is_file(follow_symlinks=False) \
+                                and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                            os.unlink(entry.path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        try:
+            with os.scandir(RESUME_DIR) as entries:
+                stale = [Path(e.path) for e in entries
+                         if e.name not in keep and e.is_dir(follow_symlinks=False)]
+        except OSError:
+            stale = []
+        for folder in stale:
+            remove_resume_backups(folder)
+
+    def shutdown(self) -> None:
+        self._timer.stop()
+        if self._sizer is not None:
+            self._sizer.stop()
+        for job_id in list(self._movers):
+            self._stop_mover(job_id)
+        # The only place a mover is waited for: it ends at its next chunk.
+        for mover in list(self._draining.values()):
+            mover.wait()
+        self._draining.clear()
+        for job_id in list(self._procs):
+            self._kill(job_id)
+        for job in self.jobs:
+            if job.phase.is_active:
+                job.phase = Phase.PAUSED
+        self.save()

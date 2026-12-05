@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]          # PEP 639 licence expressions
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ftptus"
+dynamic = ["version"]
+description = "SFTP, FTPS and FTP client: browse a server, download at full line speed with lftp, and upload"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = ["PySide6", "asyncssh", "cryptography"]
+keywords = ["sftp", "ftp", "ftps", "lftp", "download", "upload", "file-transfer"]
+classifiers = [
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Internet :: File Transfer Protocol (FTP)",
+]
+
+[project.urls]
+Homepage = "https://github.com/mytus1/ftptus"
+Issues = "https://github.com/mytus1/ftptus/issues"
+
+[project.gui-scripts]
+ftptus = "ftptus.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "ftptus.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["ftptus", "ftptus.*"]
