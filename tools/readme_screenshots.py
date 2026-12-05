@@ -69,12 +69,12 @@ def make_computer() -> None:
 def server_listing() -> Listing:
     now = time.time()
     rows = [
-        ("Concert 2026 (4K multicam)", True, 0, DAY * 2),
-        ("Raw footage - Day 1", True, 0, DAY * 5),
+        ("Survey scans 2026", True, 0, DAY * 2),
+        ("Design assets", True, 0, DAY * 5),
         ("Linux images", True, 0, DAY * 12),
         ("Backups", True, 0, DAY * 30),
-        ("Open Movie Night (2026) 4K HDR.mkv", False, 22_400_000_000, 3600 * 7),
-        ("Concert 2026 - Main stage.mkv", False, 14_800_000_000, DAY),
+        ("Lab dataset 2026-11 (raw).tar", False, 22_400_000_000, 3600 * 7),
+        ("Server backup 2026-12-01.tar.zst", False, 14_800_000_000, DAY),
         ("Field recordings (FLAC).zip", False, 1_800_000_000, DAY * 9),
         ("Server notes.txt", False, 3_100, DAY * 60),
     ]
@@ -88,12 +88,12 @@ def add_jobs(w: MainWindow) -> None:
     m._timer.stop()
     m.jobs.clear()
     specs = [
-        ("Open Movie Night (2026) 4K HDR.mkv", False, "download", Phase.DOWNLOADING,
+        ("Lab dataset 2026-11 (raw).tar", False, "download", Phase.DOWNLOADING,
          dict(total_bytes=22_400_000_000, done_bytes=9_300_000_000, speed=104_000_000,
               eta=126, connections=16)),
         ("Holiday in Lisbon (4K).mov", False, "upload", Phase.DOWNLOADING,
          dict(total_bytes=4_200_000_000, done_bytes=1_600_000_000, speed=11_200_000, eta=232)),
-        ("Concert 2026 (4K multicam)", True, "download", Phase.QUEUED,
+        ("Survey scans 2026", True, "download", Phase.QUEUED,
          dict(total_bytes=61_000_000_000)),
         ("Field recordings (FLAC).zip", False, "download", Phase.DONE,
          dict(total_bytes=1_800_000_000, done_bytes=1_800_000_000)),
@@ -131,7 +131,7 @@ def shoot(theme_name: str) -> Path:
     b.connected.emit("Connected via key")
     w.show()
     pump(0.6)
-    for name in ("Open Movie Night (2026) 4K HDR.mkv", "Concert 2026 - Main stage.mkv"):
+    for name in ("Lab dataset 2026-11 (raw).tar", "Server backup 2026-12-01.tar.zst"):
         w.browser.check_entry(name)
     add_jobs(w)
     pump(1.2)
@@ -147,7 +147,7 @@ def shoot(theme_name: str) -> Path:
 
 # Gallery close-up -> (preview script, the frame it draws, without -light/-dark)
 GALLERY = {
-    "setup": ("onboarding.py", "onboarding-wizard-welcome"),
+    "setup": ("onboarding.py", "onboarding-wizard-welcome-new"),
     "trust": ("onboarding.py", "onboarding-trust"),
     "clash": ("conflict_dialog.py", "conflict-facts-file"),
     "later": ("schedule.py", "schedule-dialog-tonight"),

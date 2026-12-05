@@ -7,15 +7,15 @@
 ### One file, sixteen lanes.
 
 A friendly file transfer client for **SFTP, FTPS and FTP**.<br>
-Your computer and the server side by side: tick what you want, and big files
-come down over many connections at once.
+Your computer and the server side by side: tick what you want, and big
+downloads come over many connections at once.
 
 ![Linux: KDE · Qt 6](https://img.shields.io/badge/Linux-KDE%20·%20Qt%206-1f78ad?style=flat-square)
 ![macOS: preview](https://img.shields.io/badge/macOS-preview-59636e?style=flat-square)
 ![SFTP · FTPS · FTP](https://img.shields.io/badge/SFTP%20·%20FTPS%20·%20FTP-4cb8ee?style=flat-square)
 ![Licence: MIT](https://img.shields.io/badge/licence-MIT-59636e?style=flat-square)
 
-[Install](#install) · [Guide](docs/guide.md) · [How it's measured](#the-numbers) · [What's new](CHANGELOG.md)
+[Install](#install) · [Guide](docs/guide.md) · [How fast is it?](#how-fast-is-it) · [What's new](CHANGELOG.md)
 
 </div>
 
@@ -32,23 +32,31 @@ connection** back, however much room your line has.
 
 Download managers solved this long ago: fetch parts of the file side by side.
 FTPtus brings that to an everyday two-pane file client. Every download is
-split into up to 16 parts, fetched at once by
-[lftp](https://lftp.yar.ru/), and written straight into one file. You don't
-need a terminal or any settings.
+split into up to 16 parts, fetched over 16 connections at once by
+[lftp](https://lftp.yar.ru/), and put back together as one file. Once it's
+installed, you don't type commands or tune settings.
 
-<a id="the-numbers"></a>
+## How fast is it?
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/race-dark.svg">
-  <img src="docs/images/race-light.svg" width="100%" alt="Measured: the same 64 MiB file over 1 connection and over 4, 8 and 16 segments, when the server allows each connection 2 MiB/s">
+  <img src="docs/images/race-light.svg" width="100%" alt="Measured: the same 64 MiB file took 33.9 seconds over 1 connection, 9.9 over 4, 5.9 over 8 and 3.9 over 16, with a test server allowing each connection 2 MiB/s">
 </picture>
+
+Measured on one Mac over plain FTP, against a test server that lets each
+connection send only 2 MiB/s. That limit is made up. It shows what splitting
+does when each connection is held back, not the speed you'll get.
 
 > [!NOTE]
 > **When it won't help.** If one connection already fills your line,
-> splitting gains nothing. In the same test with no limit per connection,
-> one connection took 2.11 s and 16 segments took 2.12 s. FTPtus can't
-> make your internet faster. It stops one slow connection from holding you
-> back. To run the test yourself from a checkout:
-> `python3 tools/readme_benchmark.py` (it needs pyftpdlib).
+> splitting gains nothing: with no limit per connection, a 512 MiB file took
+> 2.11 s over one connection and 2.12 s over 16. Some servers allow only a
+> few connections each; for those, lower **Connections per file** in
+> Settings. FTPtus can't make your internet faster. It stops one slow
+> connection from holding you back.
+>
+> To run the test yourself from a checkout: `python3 tools/readme_benchmark.py`
+> (it needs pyftpdlib).
 
 ## Take a look
 
@@ -64,9 +72,9 @@ need a terminal or any settings.
 <tr>
 <td width="50%" valign="top">
 
-### ⚡ Many lanes per file
-16 segments per file, and two files at once inside a folder. Both can be
-changed in Settings (1–64 and 1–16).
+### ⚡ 16 connections per download
+And two files at once inside a folder. Both can be changed in Settings
+(1–64 and 1–16). Uploads send each file over one connection.
 
 </td>
 <td width="50%" valign="top">
@@ -89,7 +97,8 @@ An upload asks: **Replace**, **Keep both** or **Skip**.
 
 ### ⏯️ Stop now, carry on later
 Pause, reorder, try again, or undo a removal. Interrupted transfers carry
-on from where they stopped, even after a restart.
+on from where they stopped. After a restart they come back paused: press
+Resume.
 
 </td>
 </tr>
@@ -113,8 +122,9 @@ transfers wait for it. A read-only drive is refused before anything starts.
 <td valign="top">
 
 ### 🔐 Careful with your keys
-Your SSH key is tried first. A password is kept in your keyring only if
-you tick **Remember**, and it never goes on a command line.
+With SFTP, your SSH key is tried first. A password is kept in your
+keyring only if you tick **Remember on this computer**, and it never goes
+on a command line.
 
 </td>
 <td valign="top">
@@ -129,8 +139,8 @@ deleting goes to the trash.
 <td valign="top">
 
 ### 📏 Sizes before you start
-Folder sizes are measured as you tick, and free space is checked before
-a download begins.
+Folder sizes are measured as you tick. When the size is known, free
+space is checked before a download begins.
 
 </td>
 <td valign="top">
@@ -184,11 +194,11 @@ click away when you want it.
 
 ```mermaid
 flowchart LR
-    A["Tick files"] --> B{"Room on the drive?<br>Safe names?"}
-    B -- no --> X["Stops and<br>says why"]
-    B -- yes --> C["lftp fetches up to<br>16 parts at once"]
+    A["Tick files"] --> B{"Room on<br>the drive?"}
+    B -- no --> X["Says so before<br>anything starts"]
+    B -- yes --> C["lftp fetches up to 16 parts<br>over 16 connections"]
     C --> F["✅ In your folder"]
-    C -. "NTFS, exFAT or FAT drive<br>(or a Mac network share)" .-> E["Prepared on this computer's<br>own disk, then moved"]
+    C -.->|"NTFS, exFAT or FAT drive<br>(or a Mac network share)"| E["Prepared on this computer's<br>own disk, then moved"]
     E -.-> F
 ```
 
@@ -198,12 +208,14 @@ shows the exact script it runs.
 
 ## Is it safe?
 
-- **Server identity is checked.** SSH host keys are checked strictly, for
-  browsing and for transfers alike. An FTPS certificate that no authority
-  vouches for is shown to you before it's used.
+- **Server identity is checked.** The first time, you confirm the server is
+  the right one; after that, a change is caught, when browsing and when
+  transferring. An FTPS certificate that no trusted authority vouches for is
+  shown to you before it's used.
 - **Passwords stay off command lines** and out of FTPtus's own files.
 - **Names on the server are treated as untrusted.** Names that could escape
-  the folder, or hide what they are, are refused.
+  the folder, or hide what they are, are never shown. Inside a downloaded
+  folder, they are renamed.
 - **Plain FTP is clearly marked** as not encrypted, in setup and beside the
   server's name.
 
@@ -215,7 +227,7 @@ problem, see [SECURITY.md](SECURITY.md).
 On **Arch Linux** or **CachyOS**, build the package from this repository:
 
 ```bash
-sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel
+sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel pyside6 python-asyncssh python-cryptography lftp openssh qt6-svg
 ```
 
 ```bash

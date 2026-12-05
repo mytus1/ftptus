@@ -10,7 +10,8 @@ Writes docs/images/:
                           is typed in by hand)
 
 The race moves with CSS, so a reader who asks for less motion
-(prefers-reduced-motion) sees the finished chart instead.
+(prefers-reduced-motion) sees the finished chart instead; the header's moving
+pieces are hidden for them, leaving the lanes.
 """
 from __future__ import annotations
 
@@ -76,10 +77,11 @@ def hero(t: dict) -> str:
         for k in range(3):
             begin = -(dur * k / 3 + (i * 0.37) % dur)
             packets.append(
-                f'<rect x="-7" y="-2.5" width="14" height="5" rx="2.5" fill="{colour}">'
+                f'<rect class="pk" x="-7" y="-2.5" width="14" height="5" rx="2.5" fill="{colour}">'
                 f'<animateMotion dur="{dur:.2f}s" begin="{begin:.2f}s" repeatCount="indefinite" '
                 f'rotate="auto"><mpath href="#lane{i}"/></animateMotion></rect>')
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="Pieces of one file travel from the server to this computer over sixteen connections at once">
+  <style>@media (prefers-reduced-motion: reduce) {{ .pk {{ display: none; }} }}</style>
   <rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="18" fill="{t["card"]}" stroke="{t["border"]}"/>
   {"".join(lanes)}
   {"".join(packets)}
@@ -103,7 +105,7 @@ def race(t: dict, bench: dict) -> str:
     period = slowest / SPEEDUP + 2.5
     w = 880
     x0, x1, top, step, bar = 250, 700, 92, 46, 22
-    h = top + step * len(rows) + 80
+    h = top + step * len(rows) + 96
     styles, bars = [], []
     best_n = max(x["segments"] for x in rows)
     for i, r in enumerate(rows):
@@ -121,8 +123,8 @@ def race(t: dict, bench: dict) -> str:
         if n == 1:
             name, note, fill = "1 connection", "the whole file in one stream", "url(#slow)"
         else:
-            name, note, fill = (f"{n} segments", "FTPtus's default" if best else f"{n} parts at once",
-                                "url(#fast)")
+            name, note, fill = (f"{n} connections", "FTPtus's default" if best
+                                else f"the file in {n} parts", "url(#fast)")
         weight = "700" if best else "600"
         colour = ACCENT if best else t["text"]
         length = max((x1 - x0) * secs / slowest, bar)
@@ -132,10 +134,15 @@ def race(t: dict, bench: dict) -> str:
     <text x="36" y="{y + 28}" font-size="12.5" fill="{t["muted"]}">{note}</text>
     <rect class="bar f{i}" x="{x0}" y="{y}" width="{length:.1f}" height="{bar}" rx="11" fill="{fill}"/>
     <g class="s{i}"><text x="{label_x:.1f}" y="{y + 16}" font-size="15" font-weight="{weight}" fill="{colour}">{secs:.1f} s <tspan font-size="12" font-weight="400" fill="{t["muted"]}">· {r["mib_per_s"]:g} MiB/s</tspan></text></g>''')
-    spread = [f'{"1 connection" if r["segments"] == 1 else str(r["segments"]) + " segments"} '
+    spread = [f'{"1 connection" if r["segments"] == 1 else str(r["segments"]) + " connections"} '
               f'took {min(r["runs"]):.1f}–{max(r["runs"]):.1f} s'
               for r in rows if r.get("runs") and max(r["runs"]) > 1.2 * min(r["runs"])]
     first, last = rows[0]["seconds"], rows[-1]["seconds"]
+    foot = [f"Measured with FTPtus's own transfer engine, over FTP on one computer "
+            f"(tools/readme_benchmark.py): the middle of {bench.get('runs', 1)} runs.",
+            (f"Runs varied: {'; '.join(spread)}. " if spread else "")
+            + "Times include start-up, from adding the transfer to Done.",
+            f"Shown {SPEEDUP}× faster than real time."]
     times = first / last
     cap = capped["cap_mib_per_s_per_connection"]
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="Measured: the same {capped["file_mib"]} MiB file took {first:.1f} seconds over one connection and {last:.1f} seconds with {rows[-1]["segments"]} segments, when the server allowed each connection {cap:g} MiB/s">
@@ -156,10 +163,9 @@ def race(t: dict, bench: dict) -> str:
   <g font-family="{FONT}">
     <line x1="{x0}" y1="{top - 10}" x2="{x0}" y2="{top + step * len(rows) - 14}" stroke="{t["border"]}"/>
     <text x="36" y="40" font-size="13" fill="{t["muted"]}" letter-spacing="0.6">THE SAME {capped["file_mib"]} MiB FILE · THE SERVER ALLOWS EACH CONNECTION {cap:g} MiB/s</text>
-    <text x="36" y="64" font-size="18" font-weight="700" fill="{t["text"]}">Done {times:.1f}× sooner with 16 segments</text>
+    <text x="36" y="64" font-size="18" font-weight="700" fill="{t["text"]}">Done {times:.1f}× sooner with {rows[-1]["segments"]} connections</text>
     {"".join(bars)}
-    <text x="36" y="{h - 40}" font-size="12" fill="{t["muted"]}">Measured with FTPtus's own transfer engine on one computer (tools/readme_benchmark.py): the middle of {bench.get("runs", 1)} runs{"; runs varied (" + "; ".join(spread) + ")" if spread else ""}.</text>
-    <text x="36" y="{h - 22}" font-size="12" fill="{t["muted"]}">Times run from adding the transfer to Done, start-up included. Shown {SPEEDUP}× faster than real time.</text>
+    {"".join(f'<text x="36" y="{h - 22 - 18 * (len(foot) - 1 - k)}" font-size="12" fill="{t["muted"]}">{line}</text>' for k, line in enumerate(foot))}
   </g>
 </svg>
 '''
