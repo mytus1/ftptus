@@ -4,6 +4,9 @@
 The first release, for Linux and (as an unofficial preview) macOS. Changes
 since the last development version (1.4.3):
 
+- **A click no longer ticks**: in both file lists a plain click only moves
+  to the row (outlined). Tick with the row's box, Space, Ctrl+click, or
+  Shift+click for a range; a double-click still opens a folder.
 - **Transfers start and finish without waiting**: a transfer starts the
   moment it is added, and shows as done the moment lftp ends, instead of at
   the next once-a-second check. That took about 1.8 s off every transfer

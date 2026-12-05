@@ -90,7 +90,7 @@ _OPEN_W = 40             # the folder › column (narrower, _OPEN_NARROW, when n
 _GRIP = 5                # how close to a column edge a press grabs it for resizing
 _TREE_INDENT = 14
 _KEYBOARD_REASONS = (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
-_FOLDER_TIP = "Click to tick it for download · double-click to open"
+_FOLDER_TIP = "Tick the box to download it · double-click to open"
 MEASURING = "Measuring…"
 EMPTY_FOLDER_HINT = "Drop files here, or tick some in “This computer” and press Upload."
 # Keys for changing things on the server (the menus show them too).
@@ -960,12 +960,14 @@ class _TickHeader(QHeaderView):
 
 
 class FileList(QTreeView):
-    """The folder's contents.  Clicking a file row ticks it; clicking a folder
-    row opens it, and its tick box (or Space) ticks it.  Enter opens a folder
-    and ticks a file.  A click acts when the button comes up, so a row can
-    be dragged out instead (drag_requested)."""
+    """The folder's contents.  A plain click only makes a row current
+    (outlined); its tick box, Space, Ctrl+click and Shift+click (a range)
+    tick.  A double-click or Enter opens a folder and ticks a file.  A click
+    acts when the button comes up, so a row can be dragged out instead
+    (drag_requested)."""
 
     row_clicked = Signal(int, object)     # row, keyboard modifiers: tick
+    row_current = Signal(int)              # a plain click made this row current
     row_double_clicked = Signal(int)
     open_clicked = Signal(int)
     toggle_key = Signal(int)
@@ -1263,9 +1265,8 @@ class FileList(QTreeView):
         self._set_hover(*self.zone_at(pos))
 
     def _opens(self, row: int, zone: str, modifiers) -> bool:
-        """Is this a click on a folder's row (rather than its tick box, or a
-        Shift/Ctrl+click)?  One click there ticks the folder, as for a file;
-        a double-click opens it."""
+        """Does a double-click here open a folder?  Yes on a folder's row or
+        its ›, not on its tick box nor with Shift/Ctrl held."""
         entry = self.model().entry(row)
         if entry is None or not entry.is_dir:
             return False
@@ -1274,15 +1275,17 @@ class FileList(QTreeView):
         # Shift/Ctrl+click means "add to the ticks", as in a file manager.
         return zone == "row" and not modifiers & (Qt.ShiftModifier | Qt.ControlModifier)
 
-    def _untick_first_click(self, row: int) -> None:
-        """A double-click on a folder opens it: the first of its two clicks
-        ticked (or unticked) the folder, so take that back first."""
-        clicked = getattr(self, "_ticked_by_click", None)
-        self._ticked_by_click = None
-        entry = self.model().entry(row)
-        if (clicked and entry is not None and clicked[0] == entry.path
-                and time.monotonic() - clicked[1] <= QApplication.doubleClickInterval() / 1000 + 0.2):
-            self.row_clicked.emit(row, Qt.NoModifier)
+    @staticmethod
+    def ticks(zone: str, modifiers) -> bool:
+        """Does a single click tick?  Only on the tick box, or with Ctrl or
+        Shift held (one more, or a range).  A plain click on the row only
+        makes it current: a stray click never changes what is ticked."""
+        return zone == "box" or bool(modifiers & (Qt.ShiftModifier | Qt.ControlModifier))
+
+    def _mark_current(self) -> None:
+        """Outline the current row after a plain click (where Space ticks)."""
+        self._ring = True
+        self.viewport().update()
 
     def _rest_of_open_click(self, pos) -> bool:
         """Is this the second half of a double-click whose first click opened
@@ -1365,11 +1368,11 @@ class FileList(QTreeView):
                 row = self.model().row_of(path)
                 pos = event.position().toPoint()
                 if row >= 0 and self.zone_at(pos)[0] == row:
-                    # One click ticks a folder, as it does a file; a
-                    # double-click opens it (taking that tick back).
-                    if self._opens(row, zone, modifiers):
-                        self._ticked_by_click = (path, time.monotonic())
-                    self.row_clicked.emit(row, modifiers)
+                    if self.ticks(zone, modifiers):
+                        self.row_clicked.emit(row, modifiers)
+                    else:
+                        self._mark_current()
+                        self.row_current.emit(row)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -1384,7 +1387,6 @@ class FileList(QTreeView):
                     # Two quick clicks on a tick box are two ticks (on, off).
                     self.row_clicked.emit(row, event.modifiers())
                 elif self._opens(row, zone, event.modifiers()):
-                    self._untick_first_click(row)
                     self._opened_at = (time.monotonic(), pos)
                     self.open_clicked.emit(row)
                 else:
@@ -3031,6 +3033,7 @@ class BrowserPanel(QWidget):
         self._show_hidden = False
         self._came_from = ""                       # select this row once listed
         self._anchor = ""                          # for shift-click ranges
+        self._anchor_plain = False                  # the anchor came from a plain click
         # Ticks in folders other than the one in the list (that one's live in
         # the model): folder path -> {entry path: entry}, plus a name-sorted
         # copy of each, made when first needed.
@@ -3287,6 +3290,7 @@ class BrowserPanel(QWidget):
 
         t = self.table
         t.row_clicked.connect(self._on_row_clicked)
+        t.row_current.connect(self._on_row_current)
         t.row_double_clicked.connect(self._on_row_double_clicked)
         t.open_clicked.connect(self._open_row)
         t.open_key.connect(self._on_enter)
@@ -4207,7 +4211,15 @@ class BrowserPanel(QWidget):
         entry = self._model.entry(row)
         if entry is not None:
             self._anchor = entry.path
+            self._anchor_plain = False
             self._set_ticked([entry], entry.path not in self._model.ticked)
+
+    def _on_row_current(self, row: int) -> None:
+        """A plain click: no tick, but Shift+click ticks a range from here."""
+        entry = self._model.entry(row)
+        if entry is not None:
+            self._anchor = entry.path
+            self._anchor_plain = True
 
     def _on_row_clicked(self, row: int, modifiers) -> None:
         entry = self._model.entry(row)
@@ -4216,11 +4228,14 @@ class BrowserPanel(QWidget):
         if modifiers & Qt.ShiftModifier and self._anchor:
             start = self._model.row_of(self._anchor)
             if start >= 0:
-                on = self._anchor in self._model.ticked
+                # From a row a plain click made current: tick the range;
+                # from a ticked or unticked row: give the range its state.
+                on = self._anchor_plain or self._anchor in self._model.ticked
                 lo, hi = sorted((start, row))
                 self._set_ticked([self._model.entry(r) for r in range(lo, hi + 1)], on)
                 return
         self._anchor = entry.path
+        self._anchor_plain = False
         self._set_ticked([entry], entry.path not in self._model.ticked)
 
     def _on_row_double_clicked(self, row: int) -> None:

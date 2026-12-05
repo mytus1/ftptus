@@ -263,12 +263,24 @@ def run_checks() -> None:
     check("clear_selection empties", sel[-1] == [] and panel.selected_entries() == [])
 
     # ---- mouse
-    rect, row = row_rect(panel, "Parakeets.2025.1080p.WEB-DL.DDP5.1.H.264-NoGrp.mkv")
+    parakeets = "Parakeets.2025.1080p.WEB-DL.DDP5.1.H.264-NoGrp.mkv"
+    rect, row = row_rect(panel, parakeets)
     QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
-    check("click a row ticks it", [e.name for e in panel.selected_entries()] ==
-          ["Parakeets.2025.1080p.WEB-DL.DDP5.1.H.264-NoGrp.mkv"])
+    check("a plain click on a row doesn't tick it", panel.selected_entries() == [],
+          str(names_of(panel.selected_entries())))
+    check("...it makes the row current, outlined",
+          panel.table.currentIndex().row() == row and panel.table._ring)
+    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, box_point(panel, parakeets))
+    check("its tick box ticks it", names_of(panel.selected_entries()) == [parakeets])
     QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
-    check("click again unticks", panel.selected_entries() == [])
+    check("a plain click on a ticked row leaves it ticked", names_of(panel.selected_entries()) == [parakeets])
+    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, box_point(panel, parakeets))
+    check("its tick box again unticks", panel.selected_entries() == [])
+    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.ControlModifier, rect.center())
+    check("Ctrl+click on a file ticks it", names_of(panel.selected_entries()) == [parakeets])
+    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.ControlModifier, rect.center())
+    check("...Ctrl+click again unticks", panel.selected_entries() == [])
+    pump(0.6)                              # well past a double-click's time
     ctl.hold_sizes = False
     lum = "The Wanderers - Afterglow (2025) [WEB V0]"
     # a folder's tick box ticks it, and its size is asked for straight away
@@ -297,32 +309,29 @@ def run_checks() -> None:
     # the folder tooltip says what a click does
     m = panel.table.entry_model()
     tip = m.data(m.index(row, B.COL_NAME), Qt.ToolTipRole)
-    check("folder tooltip", tip.endswith("Click to tick it for download · double-click to open</p>"),
+    check("folder tooltip", tip.endswith("Tick the box to download it · double-click to open</p>"),
           tip)
-    # one click on a folder ticks it, as for a file, and never opens it
+    # one click on a folder neither ticks nor opens it
     n_req = len(ctl.requests)
     rect, _ = row_rect(panel, lum)
     QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
-    check("one click on a folder's name ticks it, like a file", panel.current_path() == ROOT
-          and names_of(panel.selected_entries()) == [lum] and ctl.requests[n_req:] == [],
+    check("one click on a folder's name neither ticks nor opens it", panel.current_path() == ROOT
+          and panel.selected_entries() == [] and ctl.requests[n_req:] == [],
           f"{panel.current_path()} {names_of(panel.selected_entries())}")
-    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
-    check("...a second click unticks it", panel.selected_entries() == [] and panel.current_path() == ROOT)
+    pump(0.6)
     QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, icon_point(panel, "Music"))
-    check("one click on a folder's icon ticks it too", names_of(panel.selected_entries()) == ["Music"]
-          and panel.current_path() == ROOT)
-    panel.clear_selection()
+    check("...nor on its icon", panel.selected_entries() == [] and panel.current_path() == ROOT)
+    pump(0.6)
     chevron = row_rect(panel, "Music")[0]
     QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier,
                      QPoint(chevron.right() - 6, chevron.center().y()))
-    check("...and on its ›", names_of(panel.selected_entries()) == ["Music"] and panel.current_path() == ROOT)
-    panel.clear_selection()
+    check("...nor on its ›", panel.selected_entries() == [] and panel.current_path() == ROOT)
     pump(0.6)                              # well past a double-click's time
-    # a double-click opens it, leaving nothing ticked, asking for its listing once
+    # a double-click opens it, ticking nothing, asking for its listing once
     QTest.mouseDClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
     check("double-click on a folder's name opens it", panel.current_path() == f"{ROOT}/{lum}",
           panel.current_path())
-    check("...ticking nothing (its first click is taken back)", panel.selected_entries() == [],
+    check("...ticking nothing", panel.selected_entries() == [],
           str(names_of(panel.selected_entries())))
     check("...asking for its listing once", ctl.requests[n_req:] == [(f"{ROOT}/{lum}", False)],
           str(ctl.requests[n_req:]))
@@ -1694,9 +1703,10 @@ def run_drag_drop_checks() -> None:
     check("[drag] an unticked row drags just itself", [p["name"] for p in payload] == ["notes.txt"],
           str(payload))
     n = len(dragged)
+    before = names_of(panel.selected_entries())
     QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, rect.center())
-    check("[drag] a plain click still ticks (no drag)", len(dragged) == n
-          and "notes.txt" in names_of(panel.selected_entries()))
+    check("[drag] a plain click neither drags nor ticks", len(dragged) == n
+          and names_of(panel.selected_entries()) == before)
     panel.close()
     panel.deleteLater()
     pump(0.05)
@@ -1756,8 +1766,7 @@ def run_selection_checks() -> None:
     ep = "[SUB] Bramble 02 (1080p).mkv"
 
     # tick in A (root), open B, tick in B
-    rect, _ = row_rect(panel, film)
-    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
+    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, box_point(panel, film))
     panel.check_entry("notes.txt")
     n_sig = len(sel)
     rect, _ = row_rect(panel, "Bramble 1080p [SUB]")
@@ -1768,8 +1777,7 @@ def run_selection_checks() -> None:
           f"{names_of(panel.selected_entries())} signals={len(sel) - n_sig}")
     check("[sel] B starts with nothing ticked on screen", ticked_names(panel) == set()
           and panel.table.tick_header().tick_state() == Qt.Unchecked)
-    rect, _ = row_rect(panel, ep)
-    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
+    QTest.mouseClick(panel.table.viewport(), Qt.LeftButton, Qt.NoModifier, box_point(panel, ep))
     want = ["notes.txt", film, ep]     # by folder (root first), then by name
     check("[sel] selected_entries has A's and B's ticks, by folder then name",
           names_of(panel.selected_entries()) == want, str(names_of(panel.selected_entries())))

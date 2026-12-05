@@ -569,12 +569,17 @@ or in Settings.
 * Transfers header: **Start later…** (also on an empty list) opens a time
   picker ("Tonight at 23:00 · in 4 h 12 min"); while set: "Starts at 23:00
   (in 4 h) · Start now · Change…"; waiting rows "Waiting · starts at 23:00".
-* In either file list, **one click ticks** a folder exactly as it ticks a
-  file, and a **double-click** (or Enter) opens it; the double-click takes
-  back its first click's tick, so opening never leaves the folder ticked.
-  The › is only a marker. Folder tooltip: "Click to tick it for download ·
-  double-click to open". The server pane's folder tree still opens on one
-  click.
+* ~~In either file list, one click ticks a folder exactly as it ticks a
+  file~~ — replaced on 2026-12-06 at the user's request (stray clicks
+  ticked things): in either file list a **plain click only makes the row
+  current** (outlined with the focus ring, so Space acts there) and never
+  changes ticks. Ticking: the row's tick box, Space, Ctrl+click (one row),
+  Shift+click (a range from the last row clicked or ticked; from a row a
+  plain click made current, the range is ticked). A **double-click** (or
+  Enter) opens a folder and ticks a file. The › is only a marker. Folder
+  tooltip: "Tick the box to download it · double-click to open" ("…to
+  upload it…" on This computer). The server pane's folder tree still opens
+  on one click.
 * Transfers: the list's own order is the **queue order** (what starts next).
   Right-click Move to top / up / down / to bottom (Ctrl+Home / Up / Down /
   End) and drag and drop reorder it; reordering while sorted by a column

@@ -213,10 +213,13 @@ steps aside by itself when the window is too narrow for the names.
 
 ### Ticking
 
-- **One click ticks** a file or a folder. A **double-click** (or `Enter`)
-  opens a folder.
-- `Shift`-click ticks a range. The box in the column header, or `Ctrl+A`,
-  ticks everything shown.
+- **Tick the box** in front of a file or folder to choose it, or press
+  `Space` on the current row. A plain click on a row only moves to it
+  (it's outlined), so a stray click never changes what's ticked.
+- `Ctrl`-click ticks or unticks a row without aiming for its box;
+  `Shift`-click ticks every row from the last one you clicked or ticked.
+  The box in the column header, or `Ctrl+A`, ticks everything shown.
+- A **double-click** (or `Enter`) opens a folder, and ticks a file.
 - **Ticks stay when you change folder**, so you can collect things from
   several places and transfer them together.
 - The bar under each list sums up what's ticked ("5 items in 2 folders ·

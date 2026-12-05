@@ -415,10 +415,22 @@ def run_basic_checks() -> None:
     pane.selection_changed.connect(lambda paths: sel.append(list(paths)))
     v = pane.table.viewport()
     QTest.mouseClick(v, Qt.LeftButton, Qt.NoModifier, row_rect(pane, "notes.txt").center())
-    check("click a file row ticks it", ticked_names(pane) == ["notes.txt"]
+    model = pane.table.entry_model()
+    check("a plain click on a file row doesn't tick it", pane.ticked_paths() == [] and sel == [],
+          str(pane.ticked_paths()))
+    check("…it makes the row current, outlined",
+          model.entry(pane.table.currentIndex().row()).name == "notes.txt" and pane.table._ring)
+    QTest.mouseClick(v, Qt.LeftButton, Qt.NoModifier, box_point(pane, "notes.txt"))
+    check("its tick box ticks it", ticked_names(pane) == ["notes.txt"]
           and sel and sel[-1] == [f"{DL}/notes.txt"], str(sel[-1:]))
     QTest.mouseClick(v, Qt.LeftButton, Qt.NoModifier, row_rect(pane, "notes.txt").center())
-    check("click again unticks", pane.ticked_paths() == [] and sel[-1] == [])
+    check("a plain click on a ticked row leaves it ticked", ticked_names(pane) == ["notes.txt"])
+    QTest.mouseClick(v, Qt.LeftButton, Qt.NoModifier, box_point(pane, "notes.txt"))
+    check("its tick box again unticks", pane.ticked_paths() == [] and sel[-1] == [])
+    QTest.mouseClick(v, Qt.LeftButton, Qt.ControlModifier, row_rect(pane, "notes.txt").center())
+    check("Ctrl+click on a file ticks it", ticked_names(pane) == ["notes.txt"])
+    pane.clear_ticks()
+    pump(0.6)                              # well past a double-click's time
     QTest.mouseClick(v, Qt.LeftButton, Qt.NoModifier, box_point(pane, ALBUM))
     check("a folder's tick box ticks it (stays here)", ticked_names(pane) == [ALBUM]
           and pane.current_folder() == DL)
@@ -460,17 +472,17 @@ def run_basic_checks() -> None:
     check("double-click on a file ticks it", ticked_names(pane) == ["receipt-0042.pdf"],
           str(ticked_names(pane)))
     pane.clear_ticks()
-    # one click on a folder row only highlights it; a double-click opens it once
+    # one click on a folder row neither ticks nor opens it; a double-click opens it once
+    pump(0.6)
     n = len(backend.calls)
     QTest.mouseClick(win, Qt.LeftButton, Qt.NoModifier, v.mapTo(pane, row_rect(pane, SHOW).center()))
     pump(0.3)
     listed = backend.calls[n:]
     if sys.platform == "darwin":       # a late notice re-lists Downloads (see below)
         listed = [p for p in listed if p != DL]
-    check("one click on a folder ticks it, like a file, and doesn't open it",
+    check("one click on a folder neither ticks nor opens it",
           pane.current_folder() == DL and listed == []
-          and pane.ticked_paths() == [f"{DL}/{SHOW}"], f"{pane.current_folder()} {pane.ticked_paths()}")
-    pane.clear_ticks()
+          and pane.ticked_paths() == [], f"{pane.current_folder()} {pane.ticked_paths()}")
     pump(0.6)                              # well past a double-click's time
     QTest.mouseDClick(win, Qt.LeftButton, Qt.NoModifier, v.mapTo(pane, row_rect(pane, SHOW).center()))
     wait_for(lambda: pane.state() == "list" and pane.current_folder() == f"{DL}/{SHOW}")
