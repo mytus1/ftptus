@@ -305,6 +305,24 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-06, new repository history; docs rewritten (Mac):** GitHub was
+  recreated with one fresh commit, and a clone of it passes every unit test.
+  The README, guide, SECURITY.md and CONTRIBUTING.md were rewritten and
+  checked claim by claim against the code by independent reviewers. The
+  README's speed chart now comes from `tools/readme_benchmark.py` (FTPtus's
+  JobManager + lftp vs a local pyftpdlib server, 5 runs each): with each
+  connection capped at 2 MiB/s, 64 MiB took 33.9 s over 1 connection and
+  3.9 s over 16; uncapped, 512 MiB took 2.11 s and 2.12 s. The README
+  screenshots were drawn on the Mac: re-run `tools/readme_screenshots.py`
+  on KDE for the Linux look. Found on the way, not fixed (code, not docs):
+  (1) with Verbose logging on, an FTP download's log held no lftp protocol
+  lines at all, so `debug 3` may not reach the log; (2) FTPtus adds about
+  1.8 s to every transfer before and after lftp (plain lftp: 2.1 s for what
+  FTPtus does in 3.9 s); (3) lftp still reads `~/.lftprc` (no `--norc`), so
+  a speed limit there applies; (4) `tests/smoke_gui.py` deletes
+  `FTPTUS_HOME` when that is set. Next: the user decides on these, then the
+  Phase 7 gate on Linux and 1.5.0.
+
 - **2026-12-05, the user's first run of the built app (SFTP to an SMB share):**
   - Gatekeeper: "Not Opened" then System Settings › Privacy & Security ›
     Open Anyway works as documented (the zip was marked as downloaded).
