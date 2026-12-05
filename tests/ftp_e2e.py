@@ -436,6 +436,11 @@ def upload_checks(app, window, protocol: str, home: Path, local: Path, target_na
                QDragMoveEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier),
                QDropEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)):
         QApplication.sendEvent(vp, ev)
+    # The drop is queued once the folder's listing is known: at once from the
+    # cache, or after a fresh listing when the uploads above have already
+    # finished and refreshed it.
+    wait_for(app, lambda: any(j.remote_path == f"{folder}/Dropped.bin"
+                              for j in window.manager.jobs[before:]), 15)
     jobs = window.manager.jobs[before:]
     by_path = {j.remote_path: j for j in jobs}
     expected = {f"{folder}/Up File.bin", f"{folder}/Up Folder", f"{folder}/Clash.txt",

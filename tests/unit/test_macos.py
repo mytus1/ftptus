@@ -315,6 +315,10 @@ class IconsTest(unittest.TestCase):
 
 _DISPATCH = r"""
 import json, sys
+# Python's own ctypes.util is loaded first, as the Linux it really runs on:
+# from 3.14 it looks up macOS-only symbols at import when sys.platform says
+# darwin, and the macOS modules import it.
+import ctypes.util
 sys.platform = "darwin"           # what the app's modules check at import
 import ftptus.paths as paths, ftptus.credentials as cred, ftptus.notify as notify
 import ftptus.progress as progress, ftptus.fsinfo as fsinfo, ftptus.lftp as lftp

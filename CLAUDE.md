@@ -16,10 +16,8 @@ Where things stand (2026-12-06), for picking up on another machine:
   (`ftptus/logfilter.py`), transfers start and finish without waiting for
   the poll (`JobManager._soon`, `jobs.watch_exit`), lftp started with
   `--norc` (the user agreed) plus no speed limit in every script, and the
-  tests' sandbox is always their own. Known and not from this: on Python
-  3.14, `test_macos.DispatchTest.test_macos_picks_the_macos_modules` fails on
-  Linux (faking `sys.platform = "darwin"` makes `ctypes.util` look for a
-  macOS symbol).
+  tests' sandbox is always their own. The Phase 7 gate ran the same day;
+  its two test fixes and what's next are in the newest progress-log entry.
 - **Waiting on the user:** turn on "Private vulnerability reporting" for the
   repository (`gh api -X PUT repos/mytus1/ftptus/private-vulnerability-reporting`),
   or SECURITY.md's report link doesn't work. On Linux, re-run

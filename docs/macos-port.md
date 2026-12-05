@@ -305,6 +305,20 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-06, the Phase 7 gate for 1.0.0 (Linux):** previews (all),
+  `tests/smoke_gui.py` and the unit suite passed, except two tests, both
+  fixed in the tests only: `tests/ftp_e2e.py` counted the uploads straight
+  after the file-manager drop, but since transfers finish without waiting
+  for the poll, the server folder's cached listing is already refreshed by
+  then, so the drop is queued a moment later, after a fresh listing (the
+  app's normal path); the test now waits for it (125/125). And
+  `test_macos.DispatchTest` on Python 3.14 loads `ctypes.util` before it
+  sets `sys.platform = "darwin"` (3.14's ctypes.util looks up a macOS-only
+  symbol at import when it believes it is on a Mac); `build.sh` refused to
+  build while it failed. Also: a plain click no longer ticks a row (both
+  file lists). Next: the package build, then the release with the user's
+  OK (push, tag, GitHub release).
+
 - **2026-12-06, the 30 s stall at the end of fast FTP downloads (Linux,
   not port work): found, not fixed.** Cause: at the very end of a fast
   pget, lftp sends PASV and RETR for one more part and drops it before
