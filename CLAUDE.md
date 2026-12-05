@@ -4,20 +4,28 @@ FTPtus is a native PySide6 (Qt 6) desktop client for SFTP, FTPS and FTP that
 downloads at full line speed by running lftp with many parallel segments, and
 uploads. Two panes like FileZilla: "This computer" beside the server.
 Linux (CachyOS/Arch, KDE Plasma, Wayland) is the primary platform; a macOS
-port runs as an unreleased draft app on Apple Silicon. docs/guide.md explains every feature and how transfers are run
+version is out as an unofficial preview app for Apple Silicon. docs/guide.md explains every feature and how transfers are run
 (README.md is only the short landing page);
 DESIGN.md is the UI spec.
 
 ## Current work
 Where things stand (2026-12-06), for picking up on another machine:
-- **Done 2026-12-06 (Linux): the four code issues** from the docs review
-  (see the newest progress-log entry in `docs/macos-port.md`): detailed
-  logs at lftp `debug 8` with the password filtered out
-  (`ftptus/logfilter.py`), transfers start and finish without waiting for
-  the poll (`JobManager._soon`, `jobs.watch_exit`), lftp started with
-  `--norc` (the user agreed) plus no speed limit in every script, and the
-  tests' sandbox is always their own. The Phase 7 gate ran the same day;
-  its two test fixes and what's next are in the newest progress-log entry.
+- **1.0.0 is released** (2026-12-06, tag `v1.0.0` at 49b2534):
+  <https://github.com/mytus1/ftptus/releases/tag/v1.0.0> carries the Arch
+  package (GitHub names it `ftptus-1.1.0.0-1-any.pkg.tar.zst`; `:` isn't
+  allowed) and `FTPtus-1.0.0-macOS-arm64.zip`. The zip was **built on
+  Linux**, so the bundle as a whole isn't signed (each Mach-O is, ad hoc);
+  a downloaded copy hasn't been opened on a Mac yet. If macOS calls it
+  damaged, the guide's `xattr` step applies; a zip built on the Mac (which
+  signs the bundle) can replace it with `gh release upload v1.0.0 <zip>
+  --clobber`. The release was published without the `.privacy-words` list
+  on this machine (the user chose to), so only e-mail addresses were checked.
+- Same day, before the release: the four code issues from the docs review
+  (lftp `debug 8` logs with the password filtered out, transfers start and
+  finish without the poll, `--norc` and no speed limits, the tests' own
+  sandbox), a plain click no longer ticks a row, and the 30 s wait at the
+  end of some fast FTP downloads explained in `ftptus/lftp.py` and left as
+  is. Details in the progress log of `docs/macos-port.md`.
 - **Waiting on the user:** turn on "Private vulnerability reporting" for the
   repository (`gh api -X PUT repos/mytus1/ftptus/private-vulnerability-reporting`),
   or SECURITY.md's report link doesn't work. On Linux, re-run
@@ -29,13 +37,7 @@ Where things stand (2026-12-06), for picking up on another machine:
   (`git clone https://github.com/mytus1/ftptus`), then do the new-machine
   steps below. Never push from an old clone; the pre-push hook would refuse
   its old commits anyway.
-- **The first release is 1.0.0** (the user's choice, 2026-12-06), for Linux
-  and the macOS preview; the version is already set (`ftptus/__init__.py`,
-  PKGBUILD with `epoch=1`, metainfo, CHANGELOG "1.0.0"), not tagged or
-  published yet. Build it on Linux after the Phase 7 gate in
-  `docs/macos-port.md`, and set the metainfo `<release>` date to the day it
-  is published.
-- **The macOS port** runs on a real Mac (an M1) as an unsigned draft app:
+- **The macOS preview** runs on a real Mac (an M1), ad-hoc signed:
   `packaging/macos/build.py` builds it. Read `docs/macos-port.md` before
   changing anything for macOS, continue from its progress log, and add an
   entry at the end of every session.
@@ -127,8 +129,8 @@ Where things stand (2026-12-06), for picking up on another machine:
 ## Releases
 The history was restarted on 2026-12-05 (one fresh first commit; the old
 repository and its 1.4.3 release were deleted from GitHub for privacy).
-Development versions went up to 1.4.3; the first release is **1.0.0**
-(not published yet). The Arch package has `epoch=1` so pacman counts
+Development versions went up to 1.4.3; the first release was **1.0.0**
+(2026-12-06). The Arch package has `epoch=1` so pacman counts
 `1:1.0.0` as newer than 1.4.3: never remove or lower it. To make one:
 1. Bump the version in `ftptus/__init__.py` and `packaging/arch/PKGBUILD`
    (`pkgver`; build.sh also sets it), add a `<release>` entry to
@@ -138,8 +140,11 @@ Development versions went up to 1.4.3; the first release is **1.0.0**
 3. `python3 tools/privacy_check.py --history`, push, then
    `git tag -a vX.Y.Z -m "FTPtus X.Y.Z" && git push origin vX.Y.Z` and
    `gh release create vX.Y.Z packaging/arch/ftptus-1:X.Y.Z-1-any.pkg.tar.zst
-   --title "FTPtus X.Y.Z" --notes-file <that CHANGELOG section>` (with the
-   `mytus1` gh account active).
+   packaging/macos/dist/FTPtus-X.Y.Z-macOS-arm64.zip --title "FTPtus X.Y.Z"
+   --notes-file <notes>` (with the `mytus1` gh account active). Build the
+   zip with `python3 packaging/macos/build.py` (better on the Mac, which
+   signs the whole bundle). The notes: install lines for both, then that
+   CHANGELOG section.
 
 ## Checks
 ```bash

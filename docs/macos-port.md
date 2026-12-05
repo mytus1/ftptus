@@ -307,6 +307,16 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-06, 1.0.0 released (Linux):** tag `v1.0.0` at 49b2534, with
+  the Arch package and `FTPtus-1.0.0-macOS-arm64.zip`, both built from that
+  commit on Linux (Linux package: 1,362 tests pass, namcap only the known
+  warnings; zip: 46 Mach-O files arm64, signatures match, 57 MB). The user
+  installed the Linux package and found it good. The guide's macOS section
+  now has install steps instead of "not released". Not yet known: whether
+  the Linux-built zip, downloaded through a browser, opens with Open Anyway
+  or is called damaged (no bundle signature). Next: try it on the Mac; if
+  needed, build the zip there and replace the asset.
+
 - **2026-12-06, the Phase 7 gate for 1.0.0 (Linux):** previews (all),
   `tests/smoke_gui.py` and the unit suite passed, except two tests, both
   fixed in the tests only: `tests/ftp_e2e.py` counted the uploads straight
