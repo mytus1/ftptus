@@ -4,7 +4,7 @@ FTPtus is a native PySide6 (Qt 6) desktop client for SFTP, FTPS and FTP that
 downloads at full line speed by running lftp with many parallel segments, and
 uploads. Two panes like FileZilla: "This computer" beside the server.
 Linux (CachyOS/Arch, KDE Plasma, Wayland) is the primary platform; a macOS
-port is planned. docs/guide.md explains every feature and how transfers are run
+port runs as an unreleased draft app on Apple Silicon. docs/guide.md explains every feature and how transfers are run
 (README.md is only the short landing page);
 DESIGN.md is the UI spec.
 
