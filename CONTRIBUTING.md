@@ -25,18 +25,22 @@ python -m unittest discover -s tests/unit -t .        # unit tests
 for f in tests/previews/*.py; do python3 "$f"; done      # every screen, light and dark
 python3 tests/smoke_gui.py                             # the real window on your desktop
 python3 tests/ftp_e2e.py                               # real window vs local FTP/FTPS servers
-(cd packaging/arch && ./build.sh)                      # the Linux package (runs the unit tests and namcap)
+(cd packaging/arch && ./build.sh)                      # the Linux package (runs the unit tests, and namcap if installed)
 python3 tools/privacy_check.py --history               # no personal details in any commit
 ```
 
 None of them connects to a server outside your computer or touches your own
-settings or files: the app's own files go to a temporary folder. Some do
-more than run quietly:
+settings or files: the app's own files go to a temporary folder. Unset
+`FTPTUS_HOME` first, though: the previews and `tests/smoke_gui.py` use it as
+their sandbox when it is set, and `smoke_gui.py` deletes that folder when it
+ends. Some checks do more than run quietly:
 
-- `tests/smoke_gui.py` opens a real window on your desktop for a moment.
+- `tests/smoke_gui.py` opens a real window on your desktop for a moment; on
+  Linux it needs a Wayland session.
 - `tests/ftp_e2e.py` and some unit tests start local FTP and FTPS servers on
-  127.0.0.1; they need `python-pyftpdlib` and `python-pyopenssl`, and skip
-  themselves without them.
+  127.0.0.1. They need `python-pyftpdlib` and `python-pyopenssl`: the unit
+  tests skip without them, and `ftp_e2e.py` stops with an error naming them.
+- Some unit tests run an SSH server (asyncssh) inside the test on 127.0.0.1.
 - One live unit test (`test_lftp_upload_live.py`) starts `sshd` as you on
   127.0.0.1, with throwaway keys and settings, to test SFTP uploads; it skips
   itself if `sshd` isn't there or you can't sign in to it.
@@ -51,7 +55,7 @@ at them when you change the UI.
 `tests/acceptance.py` is different: it talks to a real server and downloads
 real data. Run it only against a server and files you may use.
 
-The same checks run on macOS (from a virtual environment with the packages
+The same checks, except `build.sh`, run on macOS (from a virtual environment with the packages
 from pip, and lftp from Homebrew; see `docs/macos-port.md`). There:
 
 - tests of Linux's own interfaces (`/proc`, the mount table, `secret-tool`,
@@ -71,8 +75,9 @@ Any change must still pass every check on Linux.
 - **Remote and local file names are untrusted.** Validate them with
   `ftptus/validation.py` before they reach a path or an lftp script, and show
   them as plain text, never rich text.
-- **Don't touch the user's own configuration** (`~/.lftprc`, `~/.ssh`): the
-  app sets everything per job.
+- **Don't touch the user's own configuration** (`~/.lftprc`, `~/.ssh/config`,
+  keys): the app sets everything per job. Its only write to `~/.ssh` adds a
+  server's keys to `known_hosts` after the person confirms them.
 - Write UI text for non-technical people: "the server", real paths and
   names, no jargon. Follow the familiar conventions for file lists and the
   transfer queue.

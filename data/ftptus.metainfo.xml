@@ -47,7 +47,7 @@
     </release>
     <release version="1.4.2" date="2026-11-29">
       <description>
-        <p>Reorder the transfer queue, open folders with a double-click, and uploads into watch folders no longer fail.</p>
+        <p>Reorder the transfer queue, open folders with a double-click, and uploads into a server folder that moves files away as soon as they arrive no longer fail.</p>
       </description>
     </release>
     <release version="1.4.1" date="2026-11-29">

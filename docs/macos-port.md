@@ -819,7 +819,7 @@ Newest first. Each entry: date, what was done, what's next, anything learned.
 - **2026-11-29 (Linux, end of session):** released 1.4.3 on GitHub (tag
   `v1.4.3`). Since 1.4.0: queue reordering (Transfers menu, Ctrl+Home/Up/Down/
   End, drag and drop), one click ticks a folder and a double-click opens it,
-  uploads into watch folders count as done, a clearer "preparation folder
+  uploads into folders that move files away on arrival count as done, a clearer "preparation folder
   is short of space" message, and plainer wording. The port starts
   from this version. Next: Phase 0 on the Mac.
 
