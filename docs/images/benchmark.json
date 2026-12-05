@@ -1,0 +1,115 @@
+{
+  "what": "FTPtus's JobManager and lftp downloading one file from a pyftpdlib FTP server on 127.0.0.1; seconds from adding the transfer to Done; every byte checked",
+  "measured": "2026-12-05",
+  "runs": 5,
+  "machine": "Darwin arm64",
+  "lftp": "Version 4.9.3",
+  "capped": {
+    "file_mib": 64,
+    "cap_mib_per_s_per_connection": 2.0,
+    "results": [
+      {
+        "segments": 1,
+        "seconds": 33.89,
+        "runs": [
+          34.26,
+          33.85,
+          33.89,
+          33.85,
+          33.89
+        ],
+        "mib_per_s": 1.9
+      },
+      {
+        "segments": 4,
+        "seconds": 9.86,
+        "runs": [
+          9.85,
+          9.86,
+          9.87,
+          9.85,
+          9.88
+        ],
+        "mib_per_s": 6.5
+      },
+      {
+        "segments": 8,
+        "seconds": 5.89,
+        "runs": [
+          5.91,
+          5.84,
+          5.89,
+          5.88,
+          5.89
+        ],
+        "mib_per_s": 10.9
+      },
+      {
+        "segments": 16,
+        "seconds": 3.89,
+        "runs": [
+          3.89,
+          5.89,
+          3.89,
+          3.89,
+          3.86
+        ],
+        "mib_per_s": 16.4
+      }
+    ]
+  },
+  "uncapped": {
+    "file_mib": 512,
+    "cap_mib_per_s_per_connection": null,
+    "results": [
+      {
+        "segments": 1,
+        "seconds": 2.11,
+        "runs": [
+          1.92,
+          2.01,
+          2.11,
+          2.12,
+          2.12
+        ],
+        "mib_per_s": 242.8
+      },
+      {
+        "segments": 4,
+        "seconds": 2.12,
+        "runs": [
+          2.13,
+          2.12,
+          2.12,
+          2.1,
+          2.12
+        ],
+        "mib_per_s": 241.7
+      },
+      {
+        "segments": 8,
+        "seconds": 2.12,
+        "runs": [
+          2.13,
+          2.12,
+          2.12,
+          2.12,
+          2.13
+        ],
+        "mib_per_s": 241.0
+      },
+      {
+        "segments": 16,
+        "seconds": 2.12,
+        "runs": [
+          2.12,
+          2.12,
+          2.12,
+          2.11,
+          2.1
+        ],
+        "mib_per_s": 241.5
+      }
+    ]
+  }
+}

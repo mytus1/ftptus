@@ -9,22 +9,30 @@ port is planned. docs/guide.md explains every feature and how transfers are run
 DESIGN.md is the UI spec.
 
 ## Current work
-Where things stand (2026-12-02), for picking up on another machine:
-- **Linux fixes from real use** (committed, not released; see CHANGELOG
-  "Unreleased"): FTP servers with no sign-in, a slimmer header and
-  Transfers bar, and always-visible dividers.
-- **Still open: a crash** the user saw once, after adding a server and then
-  connecting. It didn't reproduce offscreen. First step: with the user's
-  permission, read `coredumpctl info ftptus`, or have them run
+Where things stand (2026-12-05), for picking up on another machine:
+- **New repository history.** GitHub was recreated on 2026-12-05 with one
+  fresh first commit. A clone made before that shares no history with it:
+  on every other machine, move the old clone aside and clone again
+  (`git clone https://github.com/mytus1/ftptus`), then do the new-machine
+  steps below. Never push from an old clone; the pre-push hook would refuse
+  its old commits anyway.
+- **Unreleased work** (see CHANGELOG "Unreleased"): Linux fixes from real
+  use, plus the macOS port's fixes (network shares staged on the Mac,
+  read-only drives refused, Mac key names). Next release: 1.5.0, built on
+  Linux after the Phase 7 gate in `docs/macos-port.md`.
+- **The macOS port** runs on a real Mac (an M1) as an unsigned draft app:
+  `packaging/macos/build.py` builds it. Read `docs/macos-port.md` before
+  changing anything for macOS, continue from its progress log, and add an
+  entry at the end of every session.
+- **Still open: a Linux crash** the user saw once, after adding a server
+  and then connecting. It didn't reproduce offscreen. First step: with the
+  user's permission, read `coredumpctl info ftptus`, or have them run
   `ftptus --verbose` from a terminal until it crashes and read the error.
-- **Parked: the macOS port.** A draft app builds on Linux
-  (`packaging/macos/build.py`) but hasn't run on a Mac yet. Read
-  `docs/macos-port.md` before changing anything for macOS. Continue from
-  its progress log, and add an entry at the end of every session.
 - **On a new machine:** set the commit identity (see Publishing), run
   `./tools/install-hooks.sh`, ask the user for the `.privacy-words` list,
   and install the check tools (`python-pyftpdlib python-pyopenssl
-  python-build python-installer namcap`; the user runs pacman).
+  python-build python-installer namcap`; the user runs pacman; on a Mac,
+  `pip install pyftpdlib pyopenssl` in `.venv` and `brew install lftp`).
 
 ## Hard rules
 1. **Verify, don't assume.** Check a package or program is installed before
@@ -92,8 +100,11 @@ Where things stand (2026-12-02), for picking up on another machine:
   a mention). If it is in commits already pushed, tell the user: only a new
   history removes it from GitHub.
 - README.md is a short landing page; details go in `docs/guide.md`. Its
-  screenshots and graphic come from `tools/readme_screenshots.py` and
-  `tools/readme_graphic.py` (made-up data only).
+  screenshots come from `tools/readme_screenshots.py` (made-up data only;
+  run it on KDE for the Linux look). Its speed chart is measured, never
+  typed in: `tools/readme_benchmark.py` writes `docs/images/benchmark.json`,
+  then `tools/readme_graphic.py` draws the charts from it. Every claim in the
+  README must be backed by code or a measurement; say where it doesn't help.
 - After installing a new build, the user must quit the running app fully
   (Ctrl+Q) before testing: it's single-instance, so starting it again only
   brings the old window forward.

@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **A new README and guide**: the speed chart is now measured with FTPtus's
+  own transfer engine (`tools/readme_benchmark.py`), including the case where
+  splitting doesn't help, and the guide is reorganised and brought up to date.
 - **FTP servers with no sign-in**: leave the user name empty and FTPtus signs
   in as a guest (anonymous), with no password asked for or kept. For devices
   on your own network that don't ask you to sign in.
@@ -13,15 +16,15 @@
   transfers turned names like "Café.txt" into "Caf'e.txt" and then couldn't
   find the file. A UTF-8 desktop is unchanged.
 - A folder download that meets a name the drive can't store still
-  downloads everything else, ends as Done, and Details names the files left
+  downloads everything else, ends as Downloaded, and Details names the files left
   out so you can rename them on the server.
-- **Names that differ only in capitals**: on a drive that treats "ep.mkv"
-  and "EP.mkv" as the same name (a Mac's, a case-insensitive network share),
+- **Names that differ only in capitals**: on a drive that treats "notes.txt"
+  and "Notes.txt" as the same name (a Mac's, a case-insensitive network share),
   a folder holding both used to end up as one damaged file. FTPtus now
-  notices, saves the second as "ep (2).mkv", and Details says so. Ordinary
+  notices, saves the second as "notes (2).txt", and Details says so. Ordinary
   Linux drives, which keep both names apart, download exactly as before.
 - **Moving a download onto an exFAT, FAT or NTFS drive** no longer takes a
-  file whose name differs only in capitals ("ep.mkv" beside "EP.mkv") for
+  file whose name differs only in capitals ("notes.txt" beside "Notes.txt") for
   one already moved, which could delete it when both had the same size and
   date; and a folder is no longer merged into one whose name differs only in
   capitals. Such items get a "Name (2)" name, and Details lists them.

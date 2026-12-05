@@ -2,9 +2,13 @@
 """Make the README's screenshots: the real window, offscreen, with made-up
 files on a made-up computer and server (nothing real is read or shown).
 
-    python3 tools/readme_screenshots.py
+    python3 tools/readme_screenshots.py            # the window and the gallery
+    python3 tools/readme_screenshots.py gallery    # only the gallery
 
-Writes docs/images/screenshot-dark.png and screenshot-light.png.
+Writes docs/images/screenshot-{dark,light}.png, and the gallery's close-ups
+(docs/images/gallery-*-{dark,light}.png), which are frames the UI previews in
+tests/previews/ draw.  Run it on KDE for the README's usual look: elsewhere
+the previews use that system's own font.
 """
 from __future__ import annotations
 
@@ -141,7 +145,34 @@ def shoot(theme_name: str) -> Path:
     return path
 
 
+# Gallery close-up -> (preview script, the frame it draws, without -light/-dark)
+GALLERY = {
+    "setup": ("onboarding.py", "onboarding-wizard-welcome"),
+    "trust": ("onboarding.py", "onboarding-trust"),
+    "clash": ("conflict_dialog.py", "conflict-facts-file"),
+    "later": ("schedule.py", "schedule-dialog-tonight"),
+}
+
+
+def gallery() -> None:
+    import shutil
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        for script in sorted({s for s, _ in GALLERY.values()}):
+            subprocess.run([sys.executable, str(REPO / "tests" / "previews" / script)],
+                           env={**os.environ, "PREVIEW_OUT": tmp}, check=True,
+                           stdout=subprocess.DEVNULL)
+        for name, (_script, frame) in GALLERY.items():
+            for theme_name in ("light", "dark"):
+                path = OUT / f"gallery-{name}-{theme_name}.png"
+                shutil.copyfile(Path(tmp) / f"{frame}-{theme_name}.png", path)
+                print(path)
+
+
 if __name__ == "__main__":
-    make_computer()
-    for name in ("dark", "light"):
-        print(shoot(name))
+    if sys.argv[1:] != ["gallery"]:
+        make_computer()
+        for name in ("dark", "light"):
+            print(shoot(name))
+    gallery()
