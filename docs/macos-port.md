@@ -305,6 +305,27 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-06, the 30 s stall at the end of fast FTP downloads (Linux,
+  not port work): found, not fixed.** Cause: at the very end of a fast
+  pget, lftp sends PASV and RETR for one more part and drops it before
+  opening the data connection; pyftpdlib then answers nothing on that
+  connection (QUIT included) until its passive listener gives up after
+  30 s, so lftp waits `net:timeout` (30 s). About one in eight 512 MiB
+  16-connection downloads from pyftpdlib on this computer took 30.3 s
+  instead of 0.3 s (64 MiB: 2 of 12); a 20 x 3 MiB folder (mirror with
+  pget), about half (5 of 10). Tried: `ftp:abor-max-wait 1s` (6 of 24 still
+  slow), `ftp:use-abor no` (3 of 24). `ftp:use-quit no` does avoid it for
+  single files (0 of 30 FTP, 0 of 32 FTPS of both kinds, every byte the
+  same, capped and resumed downloads unchanged), but not in folders (6 of
+  10, since the connection is used again for the next file), and lftp 4.9.3
+  then crashes with SIGSEGV, printing nothing, when `ftp:ssl-force` refuses
+  a server without TLS: `test_a_server_without_tls_is_not_used_in_the_clear`
+  failed 5 of 5, "The server doesn't offer FTPS" became "The download
+  stopped unexpectedly". So it isn't used; the reasons are in the comment
+  above `FTP_CONNECTION_LINES` in `ftptus/lftp.py`. Left for later, if a
+  real server shows it: a shorter `net:timeout` or fewer parts per file.
+  No server other than pyftpdlib has been seen to do this.
+
 - **2026-12-06, the four code issues (Linux, not port work):** all four
   fixed, each with tests. (1) Verbose logging: lftp's debug output did reach
   the log (stderr), but `debug 3` shows almost nothing; it is `debug 8` now

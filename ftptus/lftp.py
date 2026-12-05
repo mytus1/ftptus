@@ -292,6 +292,20 @@ FTP_PLAIN_LINES = (
 # FTPS) leaves the finished download sitting at 100% until the timeout: 5
 # minutes by default, per file.  30 s bounds that (measured: the wait ends
 # exactly at net:timeout, with exit status 0); FileZilla's default is 20 s.
+#
+# Known and left as it is: at the very end of a fast pget, lftp sends PASV
+# and RETR for one more part and drops it before opening the data
+# connection; pyftpdlib then answers nothing on that connection, QUIT
+# included, until its passive listener gives up after 30 s, so the finished
+# download waits net:timeout.  Measured with a 512 MiB file over 16
+# connections from pyftpdlib on this computer: about one in eight took
+# 30.3 s instead of 0.3 s (64 MiB: 2 in 12); a 20-file folder, about half.
+# ftp:abor-max-wait 1s (6 of 24 still slow) and ftp:use-abor no (3 of 24)
+# don't help.  ftp:use-quit no avoids it for single files (0 of 62), but
+# lftp 4.9.3 then crashes (SIGSEGV) when ftp:ssl-force refuses a server
+# without TLS, so "The server doesn't offer FTPS" is lost; and a folder
+# still waits, since the connection is used again.  No server but pyftpdlib
+# has been seen to do this.
 FTP_CONNECTION_LINES = (
     "set net:timeout 30",
     "set net:max-retries 6",
