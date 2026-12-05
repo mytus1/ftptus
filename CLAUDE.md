@@ -9,7 +9,39 @@ port runs as an unreleased draft app on Apple Silicon. docs/guide.md explains ev
 DESIGN.md is the UI spec.
 
 ## Current work
-Where things stand (2026-12-05), for picking up on another machine:
+Where things stand (2026-12-06), for picking up on another machine:
+- **Next up: four code issues** found while the docs were fact-checked
+  (2026-12-06; details in the newest entry of the progress log in
+  `docs/macos-port.md`). For each: reproduce, fix with a unit test, and
+  update `docs/guide.md` (and `CONTRIBUTING.md` for 4) where it describes
+  the behaviour.
+  1. **Verbose logging may miss lftp's debug output.** With
+     `Settings.verbose_logging = True`, a headless FTP download through
+     `JobManager` (against `tests/unit/test_lftp_ftp_live._Server`) logged
+     36 lines and no `--->` protocol lines, though `ftptus/lftp.py` adds
+     `debug 3`. Find where lftp sends it (stderr, a tty, `debug -o`), get it
+     into the job log, and prove no password ever appears there (FTP, FTPS,
+     SFTP).
+  2. **About 1.8 s of overhead per transfer.** Plain `lftp pget -n 16` of
+     64 MiB from pyftpdlib capped at 2 MiB/s per connection takes ~2.1 s;
+     the same through `JobManager` takes ~3.9 s (`tools/readme_benchmark.py`
+     measures it). Profile from `JobManager._start` to Done and remove
+     avoidable waits without weakening any check; then re-run the benchmark
+     and `tools/readme_graphic.py`.
+  3. **lftp still reads `~/.lftprc` and `/etc/lftp.conf`** (started without
+     `--norc`, `ftptus/lftp.py` ~146-156), so a `net:limit-rate` there slows
+     FTPtus. Ask the user before changing it: `--norc` would make the app
+     ignore them (check lftp 4.9.3 has it and nothing relies on rc files).
+  4. **`tests/smoke_gui.py` deletes `FTPTUS_HOME`** when it ends (~line 338),
+     and the previews use it as their sandbox (`tests/previews/_harness.py`
+     ~40): a portable copy set there would be lost. Make the tests always
+     use their own temporary folder, then drop the warning from
+     `CONTRIBUTING.md` and the guide's Tests section.
+- **Waiting on the user:** turn on "Private vulnerability reporting" for the
+  repository (`gh api -X PUT repos/mytus1/ftptus/private-vulnerability-reporting`),
+  or SECURITY.md's report link doesn't work. On Linux, re-run
+  `python3 tools/readme_screenshots.py` for the README's KDE look (the
+  current images were drawn on the Mac) and commit them.
 - **New repository history.** GitHub was recreated on 2026-12-05 with one
   fresh first commit. A clone made before that shares no history with it:
   on every other machine, move the old clone aside and clone again
