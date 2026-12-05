@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
+The first release, for Linux and (as an unofficial preview) macOS. Changes
+since the last development version (1.4.3):
+
 - **Transfers start and finish without waiting**: a transfer starts the
   moment it is added, and shows as done the moment lftp ends, instead of at
   the next once-a-second check. That took about 1.8 s off every transfer
@@ -79,11 +82,16 @@
 - Transfers keep full speed with the window hidden (no App Nap while they
   run); the Mac can still sleep when idle.
 
-## 1.4.3
+## Earlier development versions
+Before the first release, FTPtus went through these versions (1.0.0 to
+1.4.3). The first release was numbered 1.0.0 again; on Arch it is
+`1:1.0.0` (an epoch), so it still counts as newer than these.
+
+### 1.4.3 (development)
 - One click on a folder ticks it, just like a file; a double-click opens it
   (and doesn't leave it ticked).
 
-## 1.4.2
+### 1.4.2 (development)
 - **Choose what goes next**: Move to top / up / down / to bottom in the
   Transfers menu (Ctrl+Home, Ctrl+Up, Ctrl+Down, Ctrl+End), or drag rows
   into a new order. Waiting transfers start in that order.
@@ -93,7 +101,7 @@
   program watches, say) now counts as done instead of failing with "The server
   folder isn't there any more" and being sent twice.
 
-## 1.4.1
+### 1.4.1 (development)
 - When a download to an NTFS, exFAT or FAT drive can't be prepared because
   the preparation folder is short of space, the message now says so, names
   the drive that folder is on, and points to Settings › Advanced (it used to
@@ -101,7 +109,7 @@
 - Wording cleaned up throughout; the code that moved files from the app's
   pre-1.1.0 name is gone.
 
-## 1.4.0
+### 1.4.0 (development)
 - **File management in both panes**: New folder (Ctrl+Shift+N), Rename (F2)
   and Delete (Delete), from the keyboard or the right-click menu. On this
   computer, deleting moves items to the trash; on the server it always asks
@@ -112,14 +120,14 @@
   adding anything); a desktop notification says when they start.
 - Dialog subtitles no longer flash up as a separate window.
 
-## 1.3.1
+### 1.3.1 (development)
 - **Saved servers.** Every server you set up is kept: switch from the server
   name under the title or ☰ › Servers, add more, and rename, change or
   forget them in Edit servers. The server you used before is saved for you.
   Passwords stay in the keyring, one per account; forgetting a server forgets
   its password unless another saved server uses the same account.
 
-## 1.3.0
+### 1.3.0 (development)
 
 **Two panes and uploads**
 - "This computer" now sits beside the server. Downloads go
@@ -163,17 +171,17 @@
 - Damaged settings or transfer lists no longer stop the app from starting.
 - Switching servers clears the previous server's files from the browser.
 
-## 1.2.1
+### 1.2.1 (development)
 - Fixed the start folder staying on "Opening folder…" after connecting.
 
-## 1.2.0
+### 1.2.0 (development)
 - FTP and FTPS (explicit and implicit TLS), with certificate trust on first
   use.
 - Real paths in the browser instead of invented folder labels.
 
-## 1.1.0
+### 1.1.0 (development)
 - Renamed to FTPtus. Compact, sortable downloads list; slimmer download bar;
   resizable columns; going above the start folder.
 
-## 1.0.0
+### 1.0.0 (development)
 - First version: SFTP browsing and segmented downloads with lftp.

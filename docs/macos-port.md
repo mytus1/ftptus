@@ -335,6 +335,12 @@ Newest first. Each entry: date, what was done, what's next, anything learned.
   Also flaky before these changes: `test_sftp_live` `test_sizes` (deny
   mode) and `test_a_big_folder` time out after 15 s with no events, about
   one run in three on this machine, alone or in the suite.
+  The user then chose to number the first release **1.0.0** (Linux and the
+  macOS preview), not 1.5.0: set in `ftptus/__init__.py`, PKGBUILD
+  (`epoch=1`, so pacman counts `1:1.0.0` above 1.4.3), metainfo (one
+  1.0.0 entry) and CHANGELOG (old versions kept under "Earlier development
+  versions"). Not tagged or published. Next: the Phase 7 gate on Linux,
+  then build and publish 1.0.0.
 
 - **2026-12-06, new repository history; docs rewritten (Mac):** GitHub was
   recreated with one fresh commit, and a clone of it passes every unit test.
@@ -448,7 +454,8 @@ Newest first. Each entry: date, what was done, what's next, anything learned.
     (`jobs.moved_names_note`). The sibling test runs only where the temp
     folder keeps case apart (Linux); here the same path runs against an
     existing file at the destination.
-  - **Chosen with the user:** release **1.5.0**; bundle identifier
+  - **Chosen with the user:** release **1.5.0** (changed by the user on
+    2026-12-06: the first release is **1.0.0**, epoch 1 on Arch); bundle identifier
     **`io.github.mytus1.ftptus`** (permanent); README tagline about a
     lean, open-source, friendly client that maxes out your line.
   - The release itself needs the Linux machine: `packaging/arch/build.sh`

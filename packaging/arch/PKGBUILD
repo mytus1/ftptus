@@ -4,8 +4,12 @@
 # the git commit you're on, fills in the checksum, runs makepkg and namcap.
 
 pkgname=ftptus
-pkgver=1.4.3   # build.sh sets this from ftptus.__version__
+pkgver=1.0.0   # build.sh sets this from ftptus.__version__
 pkgrel=1
+# Development versions went up to 1.4.3 before the first release was
+# numbered 1.0.0; the epoch makes pacman count 1:1.0.0 as newer than them.
+# An epoch can never be lowered or removed.
+epoch=1
 pkgdesc="SFTP, FTPS and FTP client: browse a server, download at full line speed with lftp, and upload"
 url="https://github.com/mytus1/ftptus"
 arch=('any')

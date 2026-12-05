@@ -47,7 +47,7 @@ cd ftptus/packaging/arch && ./build.sh --install
 uncommitted changes are left out. It runs the unit tests, checks the
 package with namcap if that is installed, and installs it with `pacman -U`.
 Without `--install` it only leaves
-`ftptus-<version>-1-any.pkg.tar.zst` in `packaging/arch/`, which installs on
+`ftptus-1:<version>-1-any.pkg.tar.zst` in `packaging/arch/`, which installs on
 any up-to-date Arch or CachyOS machine. It uses `git` to pack the commit and
 `updpkgsums` (from `pacman-contrib`) to fill in the checksum.
 

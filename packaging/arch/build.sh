@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the pacman package from the current git commit.
-#   ./build.sh            leave ftptus-<version>-1-any.pkg.tar.zst here
+#   ./build.sh            leave ftptus-1:<version>-1-any.pkg.tar.zst here
 #   ./build.sh --install  …and install it with pacman (asks for your password)
 #
 # The build runs in a temporary folder, so the PKGBUILD in the repository is

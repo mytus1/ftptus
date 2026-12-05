@@ -31,10 +31,12 @@ Where things stand (2026-12-06), for picking up on another machine:
   (`git clone https://github.com/mytus1/ftptus`), then do the new-machine
   steps below. Never push from an old clone; the pre-push hook would refuse
   its old commits anyway.
-- **Unreleased work** (see CHANGELOG "Unreleased"): Linux fixes from real
-  use, plus the macOS port's fixes (network shares staged on the Mac,
-  read-only drives refused, Mac key names). Next release: 1.5.0, built on
-  Linux after the Phase 7 gate in `docs/macos-port.md`.
+- **The first release is 1.0.0** (the user's choice, 2026-12-06), for Linux
+  and the macOS preview; the version is already set (`ftptus/__init__.py`,
+  PKGBUILD with `epoch=1`, metainfo, CHANGELOG "1.0.0"), not tagged or
+  published yet. Build it on Linux after the Phase 7 gate in
+  `docs/macos-port.md`, and set the metainfo `<release>` date to the day it
+  is published.
 - **The macOS port** runs on a real Mac (an M1) as an unsigned draft app:
   `packaging/macos/build.py` builds it. Read `docs/macos-port.md` before
   changing anything for macOS, continue from its progress log, and add an
@@ -127,14 +129,17 @@ Where things stand (2026-12-06), for picking up on another machine:
 ## Releases
 The history was restarted on 2026-12-05 (one fresh first commit; the old
 repository and its 1.4.3 release were deleted from GitHub for privacy).
-Last version released: **1.4.3**; the next is 1.5.0. To make one:
-1. Bump the version in `ftptus/__init__.py`, `packaging/arch/PKGBUILD`
-   (`pkgver`), the README badge and `data/ftptus.metainfo.xml` (a
-   `<release>` entry); add a CHANGELOG.md section.
+Development versions went up to 1.4.3; the first release is **1.0.0**
+(not published yet). The Arch package has `epoch=1` so pacman counts
+`1:1.0.0` as newer than 1.4.3: never remove or lower it. To make one:
+1. Bump the version in `ftptus/__init__.py` and `packaging/arch/PKGBUILD`
+   (`pkgver`; build.sh also sets it), add a `<release>` entry to
+   `data/ftptus.metainfo.xml` and a CHANGELOG.md section. The macOS
+   bundle and zip take the version from `ftptus/__init__.py`.
 2. Run every check below, commit, then build: `cd packaging/arch && ./build.sh`.
 3. `python3 tools/privacy_check.py --history`, push, then
    `git tag -a vX.Y.Z -m "FTPtus X.Y.Z" && git push origin vX.Y.Z` and
-   `gh release create vX.Y.Z packaging/arch/ftptus-X.Y.Z-1-any.pkg.tar.zst
+   `gh release create vX.Y.Z packaging/arch/ftptus-1:X.Y.Z-1-any.pkg.tar.zst
    --title "FTPtus X.Y.Z" --notes-file <that CHANGELOG section>` (with the
    `mytus1` gh account active).
 

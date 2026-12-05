@@ -40,39 +40,10 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="1.4.3" date="2026-11-29">
+    <release version="1.0.0" date="2026-12-06">
       <description>
-        <p>One click ticks a folder, like a file; a double-click opens it.</p>
+        <p>The first release, for Linux and (as an unofficial preview) macOS: browse an SFTP, FTPS or FTP server beside this computer, download at full line speed over many connections at once, and upload.</p>
       </description>
     </release>
-    <release version="1.4.2" date="2026-11-29">
-      <description>
-        <p>Reorder the transfer queue, open folders with a double-click, and uploads into a server folder that moves files away as soon as they arrive no longer fail.</p>
-      </description>
-    </release>
-    <release version="1.4.1" date="2026-11-29">
-      <description>
-        <p>A clearer message when there isn't room to prepare a download for an NTFS, exFAT or FAT drive.</p>
-      </description>
-    </release>
-    <release version="1.4.0" date="2026-11-29">
-      <description>
-        <p>New folder, rename and delete on both sides (to the trash on this computer), and Start later: pick a time for waiting transfers to begin.</p>
-      </description>
-    </release>
-    <release version="1.3.1" date="2026-11-28">
-      <description>
-        <p>Saved servers: switch between every server you have set up, add, rename, change or forget them.</p>
-      </description>
-    </release>
-    <release version="1.3.0" date="2026-11-28">
-      <description>
-        <p>Two panes: this computer beside the server, with uploads, a question before anything on the server is replaced, and one Transfers list. The folder tree starts at the top of the server, there is a Light/Dark switch, and many security and speed fixes.</p>
-      </description>
-    </release>
-    <release version="1.2.1" date="2026-11-27"/>
-    <release version="1.2.0" date="2026-11-27"/>
-    <release version="1.1.0" date="2026-11-26"/>
-    <release version="1.0.0" date="2026-11-26"/>
   </releases>
 </component>
