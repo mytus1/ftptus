@@ -234,12 +234,16 @@ sudo pacman -S --needed base-devel git pacman-contrib python-build python-instal
 git clone https://github.com/mytus1/ftptus && cd ftptus/packaging/arch && ./build.sh --install
 ```
 
-Then open **FTPtus** from your app launcher. Everything it needs comes from
-the official repositories. See the [guide](docs/guide.md#install) for the
+Or download the ready package, `ftptus-1:<version>-1-any.pkg.tar.zst`, from
+the [Releases page](https://github.com/mytus1/ftptus/releases) and install
+it with `sudo pacman -U` and the file's name. Then open **FTPtus** from your
+app launcher. Everything it needs comes from the official repositories. See the [guide](docs/guide.md#install) for the
 optional extras (keyring, notifications).
 
-**macOS:** a draft app runs on Apple Silicon Macs. It isn't signed by Apple
-and isn't ready to download yet. See [macOS (preview)](docs/guide.md#macos-preview).
+**macOS (preview):** an unofficial app for Apple Silicon Macs (macOS 14 or
+newer), `FTPtus-<version>-macOS-arm64.zip` on the
+[Releases page](https://github.com/mytus1/ftptus/releases). It isn't signed
+by Apple: see [macOS (preview)](docs/guide.md#macos-preview) for how to open it.
 **Windows:** not planned.
 
 ## What it doesn't do (yet)

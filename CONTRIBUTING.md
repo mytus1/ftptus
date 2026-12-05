@@ -7,7 +7,7 @@ in plain words, and it never loses or overwrites anyone's files.
 ## Before you start
 
 - **Linux is the main platform** (developed on Arch/CachyOS with KDE Plasma
-  on Wayland). A Mac version exists only as an unreleased draft: an
+  on Wayland). A Mac version is out as an unofficial preview: an
   ad-hoc-signed app for Apple Silicon, not from the App Store. Read
   `docs/macos-port.md` before changing anything for it. Windows is out of
   scope.

@@ -63,7 +63,9 @@ since the last development version (1.4.3):
 - Logging out (or `kill`) while "Quit anyway?" is on screen now answers it
   with Quit, so running transfers are paused before the app closes.
 
-**macOS (preview)**: a Mac version is being tested; it isn't released yet.
+**macOS (preview)**: the first Mac version, an unofficial app for Apple
+Silicon (macOS 14 or newer), not signed by Apple; see the guide's macOS
+section for how to open it.
 - Passwords in the macOS Keychain, and macOS notifications.
 - Drives: exFAT and FAT drives work as on Linux (prepared on the Mac's own
   disk, then moved; waiting while unplugged). A drive formatted for Windows

@@ -10,7 +10,7 @@ files and folders on one side and press **Download** or **Upload**. Each
 transfer is run by **lftp**, a long-standing transfer program. It fetches
 each download in several parts at once (16 by default), so a download from
 a distant server isn't held to the speed of one connection. A Mac version is
-being tested (see [macOS (preview)](#macos-preview)).
+out as an unofficial preview (see [macOS (preview)](#macos-preview)).
 
 **Contents:** [Install](#install) ·
 [First run](#first-run) ·
@@ -49,7 +49,9 @@ package with namcap if that is installed, and installs it with `pacman -U`.
 Without `--install` it only leaves
 `ftptus-1:<version>-1-any.pkg.tar.zst` in `packaging/arch/`, which installs on
 any up-to-date Arch or CachyOS machine. It uses `git` to pack the commit and
-`updpkgsums` (from `pacman-contrib`) to fill in the checksum.
+`updpkgsums` (from `pacman-contrib`) to fill in the checksum. Each release
+on the [Releases page](https://github.com/mytus1/ftptus/releases) carries
+that package ready-made: `sudo pacman -U` and the file's name installs it.
 
 The package puts **FTPtus** in the app launcher and `ftptus` on the `PATH`.
 Everything it needs comes from the official repositories: `pyside6`,
@@ -971,22 +973,29 @@ commit for personal details (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## macOS (preview)
 
-A Mac version is being tested. **It isn't released yet**: there is nothing
-to download, and how to install it will be written here when it is ready.
-It will be an unofficial app, not from the App Store. Apart from what this
-section says, it works as the rest of this guide describes.
+An unofficial Mac version, for **Apple Silicon** Macs with **macOS 14** or
+newer. It isn't from the App Store, and it isn't signed or checked by Apple.
+Apart from what this section says, it works as the rest of this guide
+describes.
 
-**The draft app.** Developers can build a draft `FTPtus.app` with
-`packaging/macos/build.py` (see [macos-port.md](macos-port.md)). It is:
+**Install.**
 
-* for **Apple Silicon** Macs with **macOS 14** or newer;
-* **ad-hoc signed**, not signed or checked by Apple. The first time, macOS
-  refuses to open it; then go to **System Settings › Privacy & Security ›
-  Open Anyway**, and open it again;
-* carrying **its own lftp**, which needs **macOS 15** or newer. On macOS 14
-  the app uses Homebrew's lftp instead (`brew install lftp`). Run from the
-  source, FTPtus always needs Homebrew's lftp; if it's missing, the app says
-  which command to run. `ssh` comes with macOS.
+1. Download `FTPtus-<version>-macOS-arm64.zip` from the
+   [Releases page](https://github.com/mytus1/ftptus/releases) and
+   double-click it. Move **FTPtus** to **Applications**.
+2. Open it. The first time, macOS refuses; go to **System Settings ›
+   Privacy & Security**, click **Open Anyway**, and open it again.
+3. If macOS says instead that FTPtus "is damaged and can't be opened", it
+   is the download's quarantine mark on an app Apple hasn't checked. Run
+   `xattr -dr com.apple.quarantine /Applications/FTPtus.app` in Terminal,
+   then open it again.
+
+The app carries **its own lftp**, which needs **macOS 15** or newer. On
+macOS 14 it uses Homebrew's lftp instead (`brew install lftp`). Run from the
+source, FTPtus always needs Homebrew's lftp; if it's missing, the app says
+which command to run. `ssh` comes with macOS. Developers can build the app
+themselves with `packaging/macos/build.py` (see
+[macos-port.md](macos-port.md)).
 
 What works the Mac way:
 
@@ -1054,7 +1063,7 @@ The app's own files live in `~/Library/Application Support/FTPtus`
 (`settings.json`, `trusted_certificates.json`, and `state/` for the
 transfers list and logs) and `~/Library/Caches/FTPtus` (the preparation
 folder and progress copies). `FTPTUS_HOME` works as on Linux. To see why the
-draft doesn't start, run
+app doesn't start, run
 `/Applications/FTPtus.app/Contents/MacOS/FTPtus --verbose` in Terminal.
 
 Still being tested: real external drives (exFAT and FAT work on disk
