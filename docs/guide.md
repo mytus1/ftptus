@@ -1,45 +1,77 @@
 # The FTPtus guide
 
-Everything about FTPtus in one place: installing it, using it, how transfers
-are run, and how it keeps you safe. The [README](../README.md) is the short
+Everything about FTPtus in one place. The [README](../README.md) is the short
 version.
 
-FTPtus is a native KDE/Qt file transfer client for Linux that speaks **SFTP,
-FTPS and FTP**: your computer and the server side by side; tick files and
-folders, and download them at full line speed or upload them, using **lftp**
-as the transfer engine. A Mac version is being tested as a preview (see
-[macOS (preview)](#macos-preview)).
+FTPtus is a file transfer program for Linux (KDE and other Qt desktops) that
+works with **SFTP, FTPS and FTP** servers. The window shows your computer on
+the left and the server on the right, with the list of transfers below. Tick
+files and folders on one side and press **Download** or **Upload**. Each
+transfer is run by **lftp**, a long-standing transfer program, which fetches
+each download in up to 16 parts at once, so a download from a distant server
+isn't held to the speed of a single connection. A Mac version is being
+tested (see [macOS (preview)](#macos-preview)).
 
-When a server is far away, a single connection is slow because of the
-round-trip time, not the bandwidth. Throughput comes from running many
-parallel lftp segments at once, which is exactly what `pget -n 16` and
-`mirror --use-pget-n=16` do ("multipart" or "segmented" downloads). It works with any SFTP, FTPS or FTP server: a VPS, a
-NAS, an FTP server on your home network or a web host.
+**Contents:** [Install](#install) ·
+[First run](#first-run) ·
+[Everyday use](#everyday-use) ·
+[Transfers](#transfers) ·
+[External drives and network shares](#external-drives-and-network-shares) ·
+[Settings](#settings) ·
+[Keyboard shortcuts](#keyboard-shortcuts) ·
+[Speed: what to expect](#speed-what-to-expect) ·
+[How a transfer is run](#how-a-transfer-is-run) ·
+[Security](#security) ·
+[Where things live](#where-things-live) ·
+[Command line](#command-line) ·
+[Tests](#tests) ·
+[macOS (preview)](#macos-preview) ·
+[Not in this version](#not-in-this-version) ·
+[Licence](#licence)
 
-## Install (CachyOS / Arch Linux)
+## Install
 
-Build and install the pacman package from a clone of this repository:
+On **Arch Linux or CachyOS**, build the package from a copy of this
+repository and install it:
 
 ```bash
-sudo pacman -S --needed base-devel python-build python-installer python-setuptools python-wheel namcap
+sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel namcap
 ```
 
 ```bash
-cd packaging/arch && ./build.sh --install
+git clone https://github.com/mytus1/ftptus
+cd ftptus/packaging/arch && ./build.sh --install
 ```
 
-`build.sh` packages the git commit you're on, runs the unit tests as part of the
-build, lints the result with namcap, and installs it with `pacman -U`. Without
-`--install` it just leaves `ftptus-<version>-1-any.pkg.tar.zst` in
-`packaging/arch/`, which installs on any up-to-date CachyOS or Arch machine.
+`build.sh` packages the git commit you're on (changes you haven't committed
+are left out, and it warns you), runs the unit tests as part of the build,
+checks the result with namcap (skipped if namcap isn't installed) and
+installs it with `pacman -U`. Without `--install` it only leaves
+`ftptus-<version>-1-any.pkg.tar.zst` in `packaging/arch/`, which installs on
+any up-to-date Arch or CachyOS machine. It uses `git` to pack the commit and
+`updpkgsums` (from `pacman-contrib`) to fill in the checksum.
 
-The package puts the app in the launcher as **FTPtus** and on the
-`PATH` as `ftptus`. Everything it needs comes from the official
-repositories: `pyside6`, `shiboken6`, `python-asyncssh`, `python-cryptography`,
-`lftp`, `openssh`, `util-linux`, `qt6-svg`, `hicolor-icon-theme`. Optional
-extras: `libsecret` (remember the password in your keyring), `libnotify`
-(desktop notifications), `rclone` (fill in the connection details from an
-existing rclone SFTP or FTP remote).
+The package puts **FTPtus** in the app launcher and `ftptus` on the `PATH`.
+Everything it needs comes from the official repositories: `pyside6`,
+`shiboken6`, `python-asyncssh`, `python-cryptography`, `lftp`, `openssh`,
+`util-linux`, `qt6-svg`, `hicolor-icon-theme`. Optional extras:
+
+| Package | What it adds |
+| --- | --- |
+| `libsecret` | **Remember on this computer**: keeps the password in KWallet or another Secret Service keyring |
+| `libnotify` | Desktop notifications when a transfer finishes or fails |
+| `rclone` | Setup fills in the details of an SFTP or FTP remote you already have in rclone |
+
+**Updating.** Run `git pull` in the repository, then `./build.sh --install`
+again.
+
+**After a Python update** that changes the minor version (3.14 to 3.15, say),
+build and install the package again. Its files are installed for one Python
+version, and the new Python won't find them until you do.
+
+After installing a new build, quit the running app fully (`Ctrl+Q`) before
+trying it: only one copy runs at a time, so starting it again only brings
+the old window forward.
 
 ### Running from the source tree
 
@@ -50,43 +82,70 @@ For development, without building a package:
 ```
 
 `./install.sh` adds a launcher entry and a `~/.local/bin` link pointing at the
-checkout; `./uninstall.sh` removes them again. Remove that developer entry
-before installing the package, or it will keep launching the checkout.
+checkout; `./uninstall.sh` removes them again. Remove that entry before
+installing the package, or the launcher keeps starting the checkout.
 
 ## First run
 
-1. A short setup opens. Pick the **Connection type**: SFTP (over SSH,
-   recommended), FTPS (FTP with encryption), FTPS with implicit encryption
-   (older servers, port 990) or FTP (not encrypted, with a warning saying so).
-   The port follows the type. Pasting an address such as `ftps://…` or
-   `sftp://user@host:2222` fills everything in. If rclone has an SFTP or FTP
-   remote, setup shows what it found (e.g. "user on sftp.example.com"); press
-   **Change details** to edit, then **Connect**. With SFTP, signing in is
-   automatic: the app tries your SSH key first and only asks for a password if
-   the key isn't accepted (to always use a password, open **Advanced › Sign
-   in**). FTP and FTPS sign in with a password, or, with the **User name**
-   left empty, as a guest (`anonymous`, no password asked for or kept): for
-   devices on your own network that don't ask you to sign in.
-2. SFTP: the first time, you're asked to confirm it's really the server, with
-   its fingerprint shown. This saves it to `~/.ssh/known_hosts`, which the
-   transfer engine checks strictly on every connection. FTPS: a certificate
-   that a certificate authority vouches for is accepted without a question.
-   One that isn't (self-signed, issued for another name, expired) is shown
-   with what's wrong and its SHA-256 fingerprint, and used only if you trust
-   it; from then on that exact certificate is accepted and any other one is
-   questioned again ("This server's certificate has changed").
-3. If a password is needed, you can tick **Remember on this computer** to keep
-   it in your keyring. It's only saved once it has actually worked, and a wrong
-   saved password is forgotten and asked for again.
+1. **A short setup opens.** Pick the **Connection type**:
 
-By default the app opens in your home folder on the server; set **Advanced ›
-Start in this folder** to open somewhere else, such as the folder
-your files arrive in.
+   | Choice | Port | Notes |
+   | --- | --- | --- |
+   | SFTP | 22 | Over SSH. Recommended. |
+   | FTPS | 21 | FTP with encryption ("explicit" TLS, `AUTH TLS`). |
+   | FTPS with implicit encryption | 990 | For older servers. |
+   | FTP | 21 | Not encrypted: setup shows a warning saying so. |
 
-An SSH key is worth setting up, because many servers (shared hosts
-especially) start refusing password logins once 16–32 connections open
-at once. If you sign in with a
-password, a small tip offers the commands once:
+   The port follows the type. Then fill in the **Server address**, **User
+   name** and **Port**. Pasting an address fills in everything it can:
+   `sftp://user@sftp.example.com:2222` picks SFTP, `ftpes://…` picks FTPS,
+   `ftps://…` picks FTPS with implicit encryption, and `ftp://…` keeps FTP if
+   that is chosen and otherwise picks FTPS, so pasting never turns
+   encryption off by itself.
+
+   If rclone has an SFTP or FTP remote, setup shows what it found ("user on
+   sftp.example.com", "Found on this computer"); press **Change details** to
+   edit it. Then press **Connect**.
+
+2. **Signing in.** With SFTP the app tries your SSH key first and asks for a
+   password only if the key isn't accepted. To always use a password, open
+   **Advanced › Sign in** and pick **Always use my password**. FTP and FTPS
+   sign in with a password. Leave the **User name** empty for a server that
+   doesn't ask you to sign in (often a device on your own network): the app
+   then signs in as a guest (`anonymous`), and no password is asked for or
+   kept.
+
+   A user name can use letters, digits and `. _ @ + -`, and must start with
+   a letter, a digit, `.` or `_`.
+
+3. **Checking it's the right server.**
+   - **SFTP:** the first time, you're asked to confirm it's really the
+     server, with its fingerprint shown. Confirming adds a line to
+     `~/.ssh/known_hosts`, which every connection after that is checked
+     against.
+   - **FTPS:** a certificate that a certificate authority vouches for is
+     accepted without a question. One that isn't (self-signed, issued for
+     another name, expired) is shown with what's wrong and its SHA-256
+     fingerprint, and used only if you choose to trust it. From then on that
+     exact certificate is accepted. If the server later sends a different
+     one, you're asked again ("This server's certificate has changed") and
+     can trust the new one or not.
+
+4. **Remembering the password.** When a password is needed, you can tick
+   **Remember on this computer** to keep it in your keyring. This needs
+   `libsecret` (the `secret-tool` program): without it the box can't be
+   ticked, and you're asked each time you connect. It also needs a keyring
+   that is running, such as KWallet; if none is, nothing is saved. A
+   password is only saved once it has worked, and
+   a saved password that stops working is forgotten and asked for again.
+
+By default the server side opens in your home folder on the server. To open
+somewhere else, set **Advanced › Start in this folder on the server**.
+
+**An SSH key is worth setting up.** When several transfers open many
+connections at once, a server sometimes turns the password away and
+transfers stall; a key avoids that. If you sign in to an SFTP server with a
+password, a tip offers the two commands once:
 
 ```bash
 ssh-keygen -t ed25519
@@ -96,200 +155,426 @@ ssh-keygen -t ed25519
 ssh-copy-id -p 22 user@sftp.example.com
 ```
 
-## Using it
+## Everyday use
 
-The window has your computer on the left, the server on the right, and the
-transfers list underneath.
+### The window
 
-**This computer.** The folder that's open here is where downloads go. The
-button at the top lists your Downloads folder, your home folder, Desktop
-and Documents, recent folders and your drives with their free space; the
-breadcrumbs, Back, Up and **Search this folder** work as on the server side. Tick files or folders and
-press **Upload** (`Ctrl+U`) to send them to the server folder that's open on
-the right, or drag them onto the server: onto the list (the open folder), a
-folder, a folder in the tree or a breadcrumb. You can drop files from your
-file manager there too. Finished downloads appear here by themselves. If an
-external drive is unplugged, the pane says so and offers a way back.
+- **Header** (one slim row): the app's name, the server you're using (click
+  it to switch servers), whether you're connected, the **Settings** button
+  and the **☰** menu. For a plain FTP server, the header says
+  "FTP, not encrypted" beside the server's name.
+- **Left: This computer.** The folder open here is where downloads go.
+- **Right: the server.** A folder tree and the current folder's files.
+- **Bottom: Transfers.** Every download and upload, one row each.
 
-**The server.** The folder tree starts at "/" and is opened down to the
-folder you start in (marked in the tree), and the current folder is listed
-beside it. One click ticks a folder, just as it ticks a file; double-click a
-folder (or press Enter) to open it. A single click in the folder tree opens a
-folder too. Tick the box next to anything you want
-(clicking a file's row ticks it too; Shift-click for a range; the header box
-or `Ctrl+A` ticks everything) and press **Download** (`Ctrl+D`), or drag it
-onto "This computer". Ticks stay when you move between folders, so you can
-collect things from several places and download them together; the bar under
-the list sums them up ("5 items in 2 folders · 31 GB"; folders are measured as
-you tick them). If something won't fit on the destination, it says so in
-plain words. Nothing already on your computer is ever overwritten: a clashing
-name is saved as "Name (2)". Back and Up sit beside the breadcrumbs; click the
-breadcrumbs to jump, or press `Ctrl+L` (or Tab into them) to type a path.
-The button at the start of the path row hides or shows the folder tree (it
-also steps aside by itself when the window is too narrow for the names).
-Hidden files stay hidden until you press `Ctrl+H`. Right-click for Open,
-Download, New folder…, Rename…, Delete…, Measure size and Copy server path;
-`F5` refreshes.
+The thin lines between the two panes, above Transfers and between the
+folder tree and the file list can be dragged to share the room
+differently; each one turns into a thicker bar under the pointer.
 
-In both lists, click a column title to sort by it and drag the edge between
-two titles to resize (right-click the titles for *Fit columns to the
-window*); widths and sort order are remembered.
-The thin lines between the two panes, above Transfers, and between the
-folder tree and the list can be dragged to share the room differently;
-each one turns into a thicker bar under the pointer.
+The **☰** menu has: **Servers** (switch, **Add a server…**, **Edit
+servers…**), **Connection settings…** (the details of the server in use),
+**Settings…**, **Appearance** (Follow the desktop, Light, Dark),
+**Reconnect**, **Clear finished**, **About FTPtus** and **Quit**.
 
-**Managing files.** Both panes can make a folder (`Ctrl+Shift+N`), rename an
-item (`F2`) and delete (`Delete`), from the keyboard or by right-clicking.
-Delete acts on what's ticked in the folder you're looking at, or on the
-highlighted row. Names are checked as you type, and nothing is ever
-overwritten. On **this computer**, deleted items go to the trash, so they can
-be brought back; anything that can't go to the trash (and `Shift+Delete`)
-asks first. On **the server**, deleting can't be undone, so it always asks
-first and lists what will go; folders are deleted with everything in them,
-and a link inside a folder is removed without touching what it points to.
-Anything that's part of an unfinished transfer can't be renamed or deleted
-until that transfer is paused or removed.
+### Moving around
 
-**Starting later.** **Start later…** in the Transfers header picks a time,
-say 23:00, for what's waiting to begin; anything you add before then waits
-too ("Waiting · starts at 23:00"), and the header shows the time with
-**Start now** and **Change…**. Transfers already running carry on. FTPtus
-needs to be open at that time; if it was closed, the waiting transfers start
-when you open it again.
+Both panes work the same way:
 
-**Uploading a name that's already there.** The app asks once per name:
-*Replace*, *Keep both* (the upload becomes "Name (2)") or *Skip*, with *Do the
-same for the other N* when several clash. For a folder, Replace means "upload
-into it, replacing files with the same names".
+- **Back** and **Up** sit beside the path. Click a part of the path to jump
+  there, or press `Ctrl+L` (or click the path) to type or paste one.
+- **Search this folder** (`Ctrl+F`) shows only the names that contain what
+  you type.
+- **Hidden files** (names starting with a dot) stay hidden until you press
+  `Ctrl+H`.
+- `F5` lists the folder again.
+- Click a column title to sort by it; drag the edge between two titles to
+  resize. Right-click the titles for **Fit columns to the window**. Widths
+  and sort order are remembered.
 
-**Transfers.** One row per download or upload, like a transfer queue: Name
-(with ↓ or ↑), Status (*Downloading*, *Uploading*, *Waiting · next in line*,
-*Moving to Media*, *Done*, *Paused*, *Couldn't finish · …*), a progress bar,
-Size (*2.4 of 6.2 GB*), Speed, Time left and To. Each row's main action
-(Pause, Resume, Try again, Open folder) appears as a small button at its end;
-`Space` pauses or resumes. Select one or several and right-click for more,
-including Details and Show on the server; Delete removes (an unfinished one
-can be brought back with Undo for a few seconds). To choose what goes next, right-click a transfer and pick Move to top, Move up,
-Move down or Move to bottom (`Ctrl+Home`, `Ctrl+Up`, `Ctrl+Down`, `Ctrl+End`),
-or drag rows into a new order; waiting transfers start in that order.
-**Pause all**, **Resume all**, **Try all again** and **Clear
-finished** appear when they apply. **Details** updates live and shows where
-it's coming from and going to, what to do if it couldn't finish, and the
-technical log.
+**This computer.** The button at the start of the path lists your Downloads
+folder, your home folder, Desktop and Documents, your drives with their
+free space, and recent folders. Finished downloads appear in the list by
+themselves. If an external drive is unplugged, the pane says so and offers
+a way back.
 
-When something goes wrong, the row says what happened in plain words, and
-Details says what to do next. For example, if your account on this computer
-isn't allowed to write into the folder you're downloading to, the transfer
-says *Couldn't save to that folder* and suggests choosing another one. If a
-downloaded folder holds a file whose name the drive can't store (a Mac's
-drive refuses names that aren't valid UTF-8), the rest of the folder is still
-downloaded and the transfer ends as Done; Details names the files that were
-left out (the first three, then "and N more") so you can rename them on the
-server and download them again.
+**The server.** The folder tree starts at `/` and is opened down to the
+folder you start in, which is marked. One click in the tree opens a folder.
+The button at the start of the path row hides or shows the tree; it also
+steps aside by itself when the window is too narrow for the names.
 
-Some drives treat names that differ only in capitals ("ep.mkv" and "EP.mkv")
-as one name: a Mac's drive, a share from a Windows computer, an exFAT, FAT or
-NTFS drive. When a downloaded folder holds two such names, FTPtus notices
-before it starts, saves the second as "ep (2).mkv", and Details lists what was
-renamed. Drives that keep the names apart (ext4, btrfs and other Linux
-filesystems) get both names exactly as on the server.
+### Ticking
 
-If an external drive is unplugged, downloads for it wait ("Waiting for Media
-to be plugged in") instead of failing. Transfers for a server you're not
-connected to wait until you connect to it. Closing the app while transfers are
-running asks first ("Quit anyway?"). Logging out or `kill` pause them the same
-way without waiting for an answer, even if that question is already on
-screen. They come back as Paused next time, ready to Resume. If the connection
-drops, the app reconnects once by itself and stays in the folder you were in.
-Only one copy of the app runs at a time: starting it again brings the existing
-window forward.
+- **One click ticks** a file or a folder. A **double-click** (or `Enter`)
+  opens a folder.
+- `Shift`-click ticks a range. The box in the column header, or `Ctrl+A`,
+  ticks everything shown.
+- **Ticks stay when you change folder**, so you can collect things from
+  several places and transfer them together.
+- The bar under each list sums up what's ticked ("5 items in 2 folders ·
+  31 GB"). Folders on the server are measured as you tick them.
 
-**Several servers.** Every server you set up is saved. Click the server's name
-beside *FTPtus* in the header (or open ☰ › Servers) to switch to another, or
-choose **Add a server…**. **Edit servers…** lets you rename one ("Home NAS"), change its
-details or forget it (its saved password is forgotten too, unless another
-saved server signs in as the same account). Switching never carries anything
-over: the browser starts fresh, and transfers queued for the other server
-wait until you switch back.
+### Downloading
 
-Settings live behind the sliders icon in the header (`Ctrl+,`), including
-the details of the server in use (**Change…**) and **Appearance** (Follow the
-desktop, Light or Dark, also under ☰ › Appearance).
+Tick files or folders on the server and press **Download** (`Ctrl+D`), or
+drag them onto "This computer". They go into the folder open on the left.
 
-## Why browsing is fast on a slow link
+- If something won't fit, the bar says so in plain words before you start.
+- **Nothing on your computer is ever overwritten.** If the name is taken,
+  the download is saved as "Name (2)", and Transfers and Details show the
+  name it was saved as.
 
-(This section is about SFTP. FTP and FTPS list a folder with one `MLSD` (or
-`LIST`) on the connection that's already open, and measure folder sizes on a
-second connection so browsing carries on meanwhile.)
+### Uploading
 
-Every SFTP round trip to a distant server is felt (~265 ms each in testing).
-asyncssh's stock `readdir` waits a full round trip for each step (open, read,
-read again to find the end, close), which is over a second per folder and
-many seconds for a big one. The app keeps several reads in flight at once,
-doubling them each round up to 64, and doesn't wait for the close: a
-1,958-file folder went from 8.8 s to about 1.2 s, and a 50,000-entry one lists
-in about 6 s. Up to four folders list at once, so a small folder you click
-isn't held up behind a big one.
+Tick files or folders on the left and press **Upload** (`Ctrl+U`). They go
+into the server folder open on the right. You can also drag them onto the
+server: onto the list (the open folder), onto a folder, a folder in the
+tree or a part of the path. Files dragged from your file manager work too.
 
-Folder sizes (measured as you tick) come from one remote `find` for all the
-folders ticked together, which takes about a second whatever their shape;
-over SFTP alone it would be two round trips per folder level.
+If a name is already on the server, the app asks once per name:
+**Replace**, **Keep both** (the upload becomes "Name (2)") or **Skip**, with
+**Do the same for the other N** when several clash. For a folder, Replace
+means "upload into it, replacing files with the same names"; nothing else
+in it is touched. Nothing on the server is replaced without this question.
 
-The first listing after connecting is the other half. SSH needs ~7 round trips
-to log in and SFTP needs 4 more just to start, so the start folder would take
-4–5 s. Instead, the app lists it with a remote `find` over an SSH exec channel
-*while* SFTP is starting up, which gets it on screen in about 2.5 s. If `find`
-isn't available (or isn't GNU find) it lists over SFTP as normal. The folders
-above the start folder in the tree are listed afterwards, one at a time and
-only while you're not doing anything, so they never hold anything up.
+### Managing files
 
-## NTFS, exFAT and FAT destinations
+Both panes can make a folder (`Ctrl+Shift+N`), rename an item (`F2`) and
+delete (`Delete`), from the keyboard or by right-clicking. Delete acts on
+what's ticked in the folder you're looking at, or else on the highlighted
+row. Names are checked as you type, and an existing name is refused, so
+nothing is overwritten.
 
-lftp writes a segmented download at many offsets at once. On NTFS, exFAT and
-FAT that forces the filesystem to zero-fill the gap before the write lands,
-which makes a transfer sit at 0% indefinitely.
+- **On this computer**, deleted items go to the trash, so they can be
+  brought back. Anything that can't go to the trash, and `Shift+Delete`
+  (delete for good), asks first.
+- **On the server**, deleting can't be undone, so it always asks first and
+  lists what will go. Folders are deleted with everything in them. A link
+  inside a folder is removed without touching what it points to.
+- Anything that's part of an unfinished transfer can't be renamed or deleted
+  until that transfer is paused or removed.
 
-So when the destination's filesystem is `ntfs3`, `ntfs`, `fuseblk`, `exfat` or
-`vfat` (read from `/proc/self/mountinfo`), the app downloads
-into a private preparation folder on a Linux filesystem and moves the result
-across when the job finishes, syncing it to the drive before removing the
-prepared copy. The move is a separate, visible phase ("Moving to Media"), and
-free space is checked on both sides before anything starts.
+Right-click on the server for: Open, Download, New folder…, Rename…,
+Delete…, Measure size (folders), Copy server path and Show hidden files.
 
-The preparation folder defaults to `~/.cache/ftptus/staging` and is
-configurable in **Settings › Advanced**. Linux filesystems (ext4, btrfs, xfs…)
-are written to directly, except folders that other users can write to (a
-shared folder, or a drive mounted for everyone): those also go through the
-preparation folder, so nobody else can redirect the files while lftp writes
-them. The move itself never replaces anything: if a file with the same name
-appeared meanwhile (on FAT, exFAT and NTFS, also one that differs only in
-upper and lower case), both are kept: the newcomer gets a "Name (2)" name,
-and the transfer's Details lists every item that was renamed. A folder is
-only ever merged into one with exactly the same name.
+### Saved servers
 
-A destination on a drive that is mounted read-only (on a Mac, any NTFS
-drive) is refused before anything is downloaded: *This drive can only be
-read*.
+Every server you set up is saved. Click the server's name in the header (or
+open **☰ › Servers**) to switch to another, or choose **Add a server…**.
+**Edit servers…** lets you rename one, change its details or forget it.
+Forgetting a server also forgets its saved password, unless another saved
+server signs in with the same account.
+
+Switching carries nothing over: the server pane starts fresh, and transfers
+queued for the other server wait ("Waiting for a connection to …") until you
+switch back. A transfer only ever runs against the server it was queued for.
+
+## Transfers
+
+One row per download or upload, in queue order (a new one joins the end).
+The columns are **Name** (with ↓ for a download, ↑ for an upload),
+**Status**, a progress bar, **Size** ("2.4 of 6.2 GB"), **Speed**, **Time
+left** and **To** (a folder on this computer, or a folder on the server).
+Right-click the column titles to show or hide columns, go back to **Queue
+order** or reset them.
+
+### Statuses
+
+| Status | What it means |
+| --- | --- |
+| Waiting · next in line, Waiting · 2nd in line… | Starts when one before it finishes |
+| Waiting · starts at 23:00 | Waits for the time set with **Start later…** |
+| Waiting for Backup to be plugged in | The drive it goes to isn't there (here, a drive named "Backup") |
+| Waiting for a connection to sftp.example.com | It belongs to another saved server |
+| Waiting for you to sign in to sftp.example.com | It needs the password for this server |
+| Getting ready… | Being measured before it starts |
+| Downloading, or Uploading | Under way |
+| Moving to Backup | Prepared on this computer, now being moved to the drive (see [External drives](#external-drives-and-network-shares)) |
+| Paused · downloading, or Paused · uploading | Paused; **Resume** carries on where it stopped |
+| Downloaded, or Uploaded | Finished |
+| Couldn't download · …, or Couldn't upload · … | Stopped, with the reason; Details says what to do |
+
+### Pausing, resuming and trying again
+
+Each row's main action (**Pause**, **Resume**, **Try again**, **Open folder**
+for a download, **Show on the server** for an upload) appears as a small
+button at the end of the row. `Space` pauses or resumes the selected rows.
+Select one or several and right-click for more: **Details**, **Copy server
+path**, the Move items and **Remove from list**. Double-click or `Enter`
+opens **Details**.
+
+A resumed download carries on from where it stopped, not from the start.
+
+The header shows **Pause all** (two or more running or waiting), **Resume
+all** (two or more paused), **Try all again** (two or more couldn't finish)
+and **Clear finished** (anything finished) when they apply.
+
+**Details** updates while it's open. It shows where the transfer comes from
+and goes to, its size, how many connections it's using, what to do if it
+couldn't finish, and a **Technical log** with **Copy** and **Open log file**.
+
+### Changing the order
+
+Waiting transfers start from the top of the list. To change what goes
+next, right-click and pick **Move to top**, **Move up**, **Move down** or
+**Move to bottom** (`Ctrl+Home`, `Ctrl+Up`, `Ctrl+Down`, `Ctrl+End`), or
+drag rows into a new order. Moving a running transfer only matters if it's
+paused and resumed later. While the list is sorted by a column, moving a row
+switches back to the queue order; dragging is refused with a hint.
+
+### Removing, and Undo
+
+`Delete` (or **Remove from list**) takes the selected rows off the list.
+Whatever was already transferred stays where it is.
+
+- Finished and failed transfers go at once.
+- A transfer that is running, waiting or paused is paused first, and a
+  notice offers **Undo** for 8 seconds (or press `Ctrl+Z`). After that it's
+  removed for good.
+
+**Clear finished** takes every finished transfer off the list.
+
+### Start later
+
+**Start later…** in the Transfers header picks a time, say 23:00, for
+what's waiting to begin. Anything you add or resume before then waits too
+("Waiting · starts at 23:00"). The header then shows the time with **Start
+now** and **Change…**. Transfers already running carry on.
+
+FTPtus needs to be open at that time. If it was closed, transfers that were
+waiting for that time start as soon as you open it again.
+
+### When something goes wrong
+
+The row says what happened in plain words, and Details says what to do. For
+example, if your account on this computer can't write into the folder
+you're downloading to, the transfer says *Couldn't save to that folder* and
+suggests choosing another one.
+
+- **The connection drops:** the app reconnects once by itself and stays in
+  the folder you were in. lftp also retries a stalled transfer by itself
+  within about a minute.
+- **The drive is unplugged:** downloads for it wait ("Waiting for Backup to
+  be plugged in") instead of failing.
+- **A name the drive can't store:** a Mac's drive refuses names that aren't
+  valid UTF-8. Inside a downloaded folder, such a file is left out, the rest
+  of the folder still arrives, and the transfer ends as Downloaded. Details
+  names the files left out (the first three, then "and N more") so you can
+  rename them on the server and download them again.
+- **Names that differ only in capitals** ("report.pdf" and "Report.pdf"):
+  some drives store those as one name. See [Capitals in
+  names](#capitals-in-names).
+
+### Quitting and logging out
+
+Closing the app while transfers are running asks first ("Quit anyway?").
+Logging out, or ending the app with `kill`, pauses them the same way without
+asking, even if that question is already on screen. They come back as
+Paused next time, ready to **Resume**. lftp never keeps running after the app
+has gone.
+
+Only one copy of the app runs at a time: starting it again brings the
+existing window forward.
+
+## External drives and network shares
+
+### Drives formatted for Windows (NTFS, exFAT, FAT)
+
+lftp writes a download in many parts at many places in the file at once.
+On NTFS, exFAT and FAT the drive has to fill the gap with zeros before each
+write lands, so a download straight onto such a drive can stall for a long
+time, especially on a slow drive.
+
+So for these drives the app downloads into a private **preparation folder**
+on this computer first, then moves the result to the drive ("Moving to
+Backup"), syncs it to the drive and only then removes the prepared copy.
+Free space is checked in both places before anything starts.
+
+- On Linux the drive's type is read from `/proc/self/mountinfo`. The types
+  prepared this way are `ntfs3`, `ntfs`, `ntfs-3g`, `fuseblk`, `exfat`,
+  `vfat`, `msdos`, `ufsd_ntfs` and `tuxera_ntfs` (the last three are what a
+  Mac calls FAT and its paid NTFS drivers).
+- The preparation folder is `~/.cache/ftptus/staging` unless you choose
+  another in **Settings › Advanced**. It needs room for the biggest download
+  you send to such a drive.
+- A folder that other users can write to (a shared folder, or a drive
+  mounted for everyone) also goes through the preparation folder, so nobody
+  else can swap the files while lftp writes them.
+- The move never replaces anything. If a file with the same name turned up
+  meanwhile (on FAT, exFAT and NTFS, also one that differs only in capitals),
+  both are kept: the newcomer gets a "Name (2)" name, and Details lists every
+  item that was renamed. A folder is only ever merged into one with exactly
+  the same name.
+- A drive that can only be read (mounted read-only; on a Mac, any NTFS drive)
+  is refused before anything is downloaded: *This drive can only be read*.
+- A download that has already started carries on where its partial data is,
+  even if the preparation folder changes meanwhile.
+
+### Network shares
+
+- **On Linux**, a download to a network share (CIFS/SMB, NFS, SSHFS and
+  similar) is written straight to the share. Its progress is measured on a
+  separate thread, every few seconds, so a share that is slow to answer
+  never freezes the window.
+- **On a Mac**, a download to a share (SMB, NFS, AFP, WebDAV) goes through
+  the preparation folder, because lftp's many parallel writes are very slow
+  over macOS's SMB client. See [macOS (preview)](#macos-preview).
+
+### Capitals in names
+
+Some drives treat names that differ only in capitals ("report.pdf" and
+"Report.pdf") as one name. FTPtus doesn't guess from the drive's type: before
+a folder download starts, it tests the folder it writes into with a small
+probe file (created, looked up in other capitals, then removed).
+
+- Where the two names are kept apart (ext4, btrfs and most Linux drives; NTFS
+  on Linux usually too), both arrive exactly as on the server.
+- Where they are one name (a Mac's drive, some network shares), the app
+  lists the folder first, saves the second as "report (2).pdf", and Details
+  lists what was renamed. The same names are used if the download is
+  resumed.
+- For drives that use the preparation folder (NTFS, exFAT, FAT), the move to
+  the drive takes care of capitals (see above).
 
 ## Settings
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| Transfers at the same time | 1 | How many downloads and uploads run at once |
-| Notifications | on | A desktop notification when a transfer finishes or fails |
-| Appearance | Follow the desktop | Light or dark colours, or the desktop's (also under ☰) |
-| Connections per file (Advanced) | 16 | Downloads only: `pget -n N` / `mirror --use-pget-n=N` |
-| Files at once inside a folder (Advanced) | 2 | `mirror --parallel=N`, downloading or uploading |
-| Preparation folder (Advanced) | `~/.cache/ftptus/staging` | Must be on a Linux filesystem |
-| Detailed logs (Advanced) | off | Adds `debug 3` to lftp's log |
+Open Settings with the **Settings** button in the header, **☰ › Settings…** or
+`Ctrl+,`. The top card shows the server in use, with **Change…** to edit
+its details. Changes apply to transfers started, resumed or tried again
+after you save them.
 
-Settings apply to transfers started, resumed or tried again after you change
-them.
+| Setting | Default | Choices | What it does |
+| --- | --- | --- | --- |
+| Transfers at the same time | One at a time | 1 to 4 | How many downloads and uploads run at once; the rest wait their turn |
+| Show a notification when a transfer finishes | On | on, off | A desktop notification when a transfer finishes or couldn't finish (needs `libnotify`) |
+| Appearance | Follow the desktop | Follow the desktop, Light, Dark | Also under **☰ › Appearance** |
+| **Advanced:** Connections per file | 16 | 1 to 64 | Downloads only: how many parts of each file are fetched at once |
+| **Advanced:** Files at once inside a folder | 2 | 1 to 16 | How many of a folder's files go side by side, downloading or uploading |
+| **Advanced:** Preparation folder for Windows-formatted drives | `~/.cache/ftptus/staging` | a disk, or **Browse…** | Where downloads for NTFS, exFAT and FAT drives are prepared; warns if you pick a Windows-formatted disk or one held in memory |
+| **Advanced:** Detailed logs for troubleshooting | Off | on, off | Writes much more into each transfer's technical log (lftp's `debug 3`) |
+
+**Restore defaults** puts these options back to how they started; press
+**Save** to keep them. The server details stay as they are.
+
+The server's own details (connection type, address, user name, port, sign-in
+and start folder) are under **☰ › Connection settings…** or **Change…** in
+Settings.
+
+## Keyboard shortcuts
+
+On a Mac, `Ctrl` is `⌘` and `Alt` is `⌥`; the Mac column lists the keys
+that differ.
+
+**Anywhere in the window**
+
+| Key | Mac | What it does |
+| --- | --- | --- |
+| `Ctrl+D` | `⌘D` | Download what's ticked on the server |
+| `Ctrl+U` | `⌘U` | Upload what's ticked on this computer |
+| `Ctrl+,` | `⌘,` | Settings |
+| `Ctrl+Q` | `⌘Q` | Quit (asks first while transfers run) |
+
+**In either file pane**
+
+| Key | Mac | What it does |
+| --- | --- | --- |
+| `Space` | | Tick or untick the current row |
+| `Enter` | `Return` | Open the folder |
+| `Ctrl+A` | `⌘A` | Tick everything shown |
+| `Alt+Left` | `⌘[` | Back |
+| `Alt+Up`, `Backspace` | `⌘↑` | Up one folder |
+| `Ctrl+L` | `⌘L` | Type or paste a location (also `F6` and `Alt+D` on the server side) |
+| `Ctrl+F` | `⌘F` | Search this folder |
+| `Ctrl+H` | `⇧⌘.` | Show or hide hidden files |
+| `F5`, `Ctrl+R` | | List the folder again |
+| `Ctrl+Shift+N` | `⇧⌘N` | New folder |
+| `F2` | | Rename |
+| `Delete` | `⌘⌫` | This computer: move to the trash. The server: delete (asks first) |
+| `Shift+Delete` | `⌥⌘⌫` | This computer only: delete for good (asks first) |
+| `Menu` key | | The right-click menu (also `Shift+F10` on the server side) |
+
+**In Transfers**
+
+| Key | Mac | What it does |
+| --- | --- | --- |
+| `Space` | | Pause or resume the selected transfers |
+| `Enter` | `Return` | Details |
+| `Delete` | `⌘⌫` | Remove from list |
+| `Ctrl+Z` | `⌘Z` | Undo the last removal (for 8 seconds) |
+| `Ctrl+C` | `⌘C` | Copy the server path |
+| `Ctrl+Home`, `Ctrl+End` | `⌘Home`, `⌘End` | Move to the top or the bottom of the queue |
+| `Ctrl+Up`, `Ctrl+Down` | `⌘↑`, `⌘↓` | Move up or down the queue |
+| `Esc` | | Cancel dragging a row |
+
+## Speed: what to expect
+
+**Why parts help.** One connection to a distant server is often limited by
+the distance (the time each reply takes to come back) or by the server
+itself, not by your line. FTPtus has lftp fetch each file in up to 16 parts
+over 16 connections at once (`pget -n 16`; for a folder, `mirror
+--use-pget-n=16`), so those limits apply to each part, not to the whole
+file.
+
+- **When one connection is the limit**, 16 parts finish several times
+  sooner. The project measures this with FTPtus's own transfer code and lftp
+  against a local test server that holds each connection to a fixed speed;
+  the chart in the [README](../README.md) shows the result.
+- **When one connection already fills your line** (a server close by, or
+  both ends on the same computer), parts gain nothing, and measured slightly
+  slower. You can lower **Connections per file** in Settings for such a
+  server.
+- **Small files get fewer parts.** lftp's smallest part is 1 MiB, so a file
+  under 16 MiB is fetched in fewer than 16 parts, and a very small one on a
+  single connection.
+- **Folders** run 2 files at once by default, each in 16 parts: up to 32
+  connections (**Files at once inside a folder** changes the first number).
+  **Transfers at the same time** above 1 adds more.
+- **Uploads use one connection per file**: lftp can't split an upload into
+  parts. A folder sends several files at once.
+- **Servers that limit connections** refuse the extra ones (FTP servers often
+  answer "421 Too many connections"). The app keeps lftp's retries short, so
+  a refused part gives up after a few quick tries and its share is handed to
+  the connections that work. In testing against a server allowing 2
+  connections, a 32 MiB download took 43 s with these settings instead of
+  122 s with lftp's own.
+- **Passwords and many connections:** with many connections opening at once,
+  a server sometimes turns the password away. Signing in with an SSH key
+  avoids this (see [First run](#first-run)).
+- **FTP and small files:** each part of an FTP download opens a connection
+  and signs in, so a folder of many small files spends time signing in.
+
+### Browsing a distant server
+
+This part is about SFTP. FTP and FTPS list a folder with one `MLSD` (or
+`LIST`) on the connection that's already open, and measure folder sizes on a
+second connection so browsing carries on meanwhile (or on the same one, if
+the server won't allow a second).
+
+Every SFTP request to a distant server costs a round trip (about 265 ms in
+testing). The usual way of listing a folder waits for each step in turn.
+The app keeps several reads in flight at once, doubling them each round up
+to 64, and doesn't wait for the folder to be closed. Measured, a folder of
+1,958 files listed in 2.9 s instead of 8.8 s; in a simulation at 280 ms a
+round trip, 50,000 entries take about 5 s instead of about 39. Up to four
+folders list at once, so a small folder you click isn't held up behind a
+big one.
+
+**The first folder after connecting.** Signing in and starting SFTP take
+many round trips, so the start folder would take 4–5 s. Instead, the app
+lists it by running `find` on the server (over an SSH command channel)
+*while* SFTP is still starting, which gets it on screen in about 2.5 s. If
+`find` isn't available or isn't GNU find, it lists over SFTP as usual. The
+folders above the start folder in the tree are listed afterwards, one at a
+time and only while you're not doing anything.
+
+**Folder sizes** (measured as you tick) come from one `find` on the server
+for all the folders ticked together, which takes about three round trips
+whatever their shape; over SFTP alone it would be two round trips per level
+of folders. If that can't run, the app measures over SFTP.
 
 ## How a transfer is run
 
-Each download and each upload is one lftp process. Its commands are written to
-lftp's standard input, never to a file and never on a command line, so a
+Each download and each upload is one lftp process. Its commands are written
+to lftp's standard input, never to a file and never on a command line, so a
 password can't be read from `ps` or left on disk. The app sets everything it
 relies on itself, so your `~/.lftprc` doesn't change its behaviour. For a
 folder download over SFTP the commands look like this (with a password, `-u`
@@ -314,11 +599,12 @@ set net:reconnect-interval-max 30
 set pget:default-n 16
 set mirror:use-pget-n 16
 open -u "user," -p 22 sftp://sftp.example.com
-mirror -c --parallel=2 --use-pget-n=16 --no-symlinks --no-perms "/srv/files/Season 1" "/home/user/Downloads/Season 1"
+mirror -c --parallel=2 --use-pget-n=16 --no-symlinks --no-perms "/srv/files/Project" "/home/user/Downloads/Project"
 quit
 ```
 
-A single file uses `pget -c -n 16 "<file>" -o "<local folder>/<name>"`.
+A single file uses `pget -c -n 16 "<file>" -o "<local folder>/<name>"`. With
+**Detailed logs** on, `debug 3` comes before `open`.
 
 Notes on the choices:
 
@@ -327,23 +613,25 @@ Notes on the choices:
   keyboard ("GetPass() failed -- assume anonymous login"). The empty password
   tells lftp not to ask; ssh then signs in with the key.
 * **`-u "anonymous,anonymous@"` for a guest FTP sign-in** (an FTP or FTPS
-  server saved with no user name). The customary reply, the same one the
-  browsing connection (Python's `ftplib`) sends, so both sign in alike; nothing is read from `~/.netrc`, and no password is
-  asked for or kept.
+  server saved with no user name). This is the customary reply, the same one
+  the server pane's connection (Python's `ftplib`) sends, so both sign in
+  alike. Nothing is read from `~/.netrc`, and no password is asked for or
+  kept.
 * **A UTF-8 character set, always.** If the app was started without a UTF-8
   locale (`LANG=C`, `LC_ALL=C`, a Latin-1 locale or none at all), lftp is
   given one (`LC_CTYPE`, or `LC_ALL` when that is set): otherwise it turns
   FTP names like `Café.txt` into `Caf'e.txt` and asks the server for a file
   that isn't there. A UTF-8 desktop is left as it is.
-* **Strict host keys.** The ssh options make the transfer engine check the
-  same `~/.ssh/known_hosts` the browser uses, whatever `~/.ssh/config` says.
+* **Strict host keys.** The ssh options make lftp check the same
+  `~/.ssh/known_hosts` as the server pane, whatever `~/.ssh/config` says.
 * **Short timeouts.** lftp's defaults wait 5 minutes on a dead connection and
   15 s to 5 min between retries; with these settings (and ssh's keepalive) a
-  stalled or refused segment is retried within about a minute.
-* **`pget:save-status 1s`.** lftp saves a segmented download's progress every
-  10 s by default; every second means Pause or Quit loses almost nothing. The
-  app also keeps a copy of the last good progress file, because lftp briefly
-  replaces it with a placeholder whenever a download resumes.
+  stalled or refused part is retried within about a minute.
+* **`pget:save-status 1s`.** lftp saves a download's progress every 10 s by
+  default; every second means Pause or Quit loses almost nothing. The app
+  also keeps a copy of the last good progress file (in
+  `~/.cache/ftptus/resume/`), because lftp briefly replaces it with a
+  placeholder whenever a download resumes.
 * **lftp never outlives the app.** It runs in its own process group (Pause and
   Quit stop lftp and every `ssh` it opened in one go) under
   `setpriv --pdeathsig TERM`, so it stops even if the app is killed.
@@ -351,9 +639,14 @@ Notes on the choices:
   was queued for. If you switch to another server, it waits ("Waiting for a
   connection to …") until you connect to its own server again; it is never
   started against a different one, and never with another server's password.
+* **Names inside a downloaded folder that the drive can't tell apart** (see
+  [Capitals in names](#capitals-in-names)): the folder is listed first with
+  lftp's `find`, those items are fetched to their new names first, and the
+  folder's `mirror` leaves them out with `-x`. On other drives the script is
+  exactly the one above.
 * **Unsafe names inside a downloaded folder** (line breaks, direction
-  overrides, invalid UTF-8; see Security) are renamed once lftp finishes, and
-  Details says what was renamed.
+  overrides, invalid UTF-8; see [Security](#security)) are renamed once lftp
+  finishes, and Details says what was renamed.
 
 ### Uploads
 
@@ -362,42 +655,43 @@ that's open (or the one you drop it on). The connection lines are the same as
 a download's; then:
 
 ```
-find -d 0 "/srv/files/holiday.mkv" && exit 7
+find -d 0 "/srv/files/report.pdf" && exit 7
 echo "ftptus-upload:" "sending"
-put "/home/user/holiday.mkv" -o "/srv/files/holiday.mkv" && echo "ftptus-upload:" "sent" && du -b "/srv/files/holiday.mkv"
+put "/home/user/report.pdf" -o "/srv/files/report.pdf" && echo "ftptus-upload:" "sent" && du -b "/srv/files/report.pdf"
 ```
 
 * **Nothing on the server is replaced unless you choose Replace.** When a name
   is already there, the app asks: *Replace*, *Keep both* (the upload becomes
-  "holiday (2).mkv") or *Skip*. A new upload checks again just before it
+  "report (2).pdf") or *Skip*. A new upload checks again just before it
   starts and gives up rather than overwrite something that appeared
   meanwhile; a new folder is created with `mkdir`, which fails if the name is
   taken. Replace deletes the old file first; for a folder it uploads into the
   existing one (`mirror -R`), replacing files with the same names and leaving
   everything else there alone.
 * **Resuming** continues a file with `put -c` and a folder with `mirror -R -c`,
-  but only on a target the job created itself.
-* **Checked on arrival.** After a file is sent its size on the server is
+  but only on a target the upload created itself.
+* **Checked on arrival.** After a file is sent, its size on the server is
   checked (`du -b`), and the rest is sent again if it came up short; a folder
   gets a second `mirror -R -c` pass. The two `echo` lines mark when the
-  target became the job's own and when `put` succeeded, so an upload that a
-  watch folder takes away as soon as it arrives still counts as done. (Each
-  is written as two words, so the copy of the script in the log never
-  matches.)
+  target became the upload's own and when `put` succeeded, so an upload that
+  another program on the server moves away as soon as it arrives still
+  counts as done. (Each is written as two words, so the copy of the script
+  in the log never matches.)
 * **FTPS uploads use TLS 1.2.** With TLS 1.3, lftp sometimes closes the data
   connection before reading the server's session tickets, and the reset that
   follows can make the server lose the end of a small file while still
   reporting success. Downloads are unaffected.
-* **Speed.** lftp can't split one file's upload into segments, so a single
-  file uploads on one connection; a folder sends several files at once
-  (**Files at once inside a folder**).
+* **One connection per file.** lftp can't split one file's upload into
+  parts; a folder sends several files at once (**Files at once inside a
+  folder**).
 * Links and special files are never uploaded, and a name with a control
   character or a direction override refuses the whole upload.
 
 ### FTP and FTPS transfers
 
 The script is the same shape; the `sftp:` lines are left out and these come
-before `open` instead (`ftps://` for implicit TLS, `ftp://` otherwise):
+before `open` instead (`ftps://` for implicit TLS, `ftp://` for explicit FTPS
+and plain FTP):
 
 ```
 set ftp:passive-mode on
@@ -426,80 +720,118 @@ open -u "user,<password>" -p 21 ftp://ftp.example.com
   clear. Plain FTP (`ftp:ssl-allow no` instead of the `ssl` lines) never tries
   TLS, so it can't look secure when it isn't.
 * **A certificate you chose to trust** (a self-signed one, say) is pinned by
-  its SHA-1 fingerprint in lftp's per-certificate setting. That accepts exactly
-  that certificate, even if its name or dates are wrong, and nothing else;
-  lftp 4.9.3 only matches the upper-case, colon-separated SHA-1 form.
+  its SHA-1 fingerprint in lftp's per-certificate setting (the
+  `verify-certificate/…` line, only present then). That accepts exactly that
+  certificate, even if its name or dates are wrong, and nothing else; lftp
+  4.9.3 only matches the upper-case, colon-separated SHA-1 form.
 * **Servers that limit connections.** Many FTP servers allow only a few
   connections per address and refuse the rest with "421 Too many
-  connections". lftp's own retry settings (15 s growing to 5 min, 1000 tries)
-  left such downloads idle most of the time; with the settings above, refused
-  segments give up after a few short tries and the connections the server
-  allows finish the job. Against a server allowing 2 connections, 32 MiB at
-  512 KiB/s per connection took 43–63 s instead of 122 s (4 connections:
-  31–41 s; unlimited: unchanged). A server that refuses even the first
-  connection fails the job after about a minute with a plain message.
+  connections". With lftp's own retry settings (15 s growing to 5 min, 1000
+  tries) such downloads sat idle most of the time; with the settings above,
+  refused parts give up after a few short tries and the connections the
+  server allows finish the job (see [Speed](#speed-what-to-expect)). A server
+  that refuses even the first connection fails the transfer after about a
+  minute with a plain message.
 * **Passive mode stays on.** lftp would otherwise switch to active mode on its
-  own after some aborted segments, which can't work from behind a router.
+  own after some stopped parts, which can't work from behind a router.
 * **The server's passive address is ignored.** Data connections always go to
   the server you connected to, never to an address the server names, so a
   hostile server can't use your computer to reach other machines.
+* **No proxy.** An `ftp_proxy` setting in the environment is ignored, so
+  lftp connects directly, as the server pane does.
+
+### How progress is measured
+
+The size of a download is measured before it starts (over the server pane's
+connection). Then the bytes on disk are read every second, partly written
+files included; for a download of more than 2,000 files, every few seconds.
+Because lftp writes parts at many places in a file at once, the file's
+*length* reaches its final value almost at once, so the app reads the
+*blocks actually written* (`st_blocks * 512`, at most the length) instead.
+Speed is a smoothed rate, and the time left comes from it.
+
+For an upload, the app reads how far lftp has read the file (or, for a
+folder, how much it has read in total) from `/proc`, minus what is still
+waiting unsent in the connection, so the bar follows what the server has
+actually received.
+
+The connection count in Details is, for SFTP, the number of `ssh` processes
+lftp has running and, for FTP and FTPS, lftp's open connections to the
+server's port; both are read from `/proc`.
 
 ## Security
 
-File and folder names are chosen by whoever put the files on the server
-(not you), so they are treated as untrusted:
+See [SECURITY.md](../SECURITY.md) to report a problem.
+
+**Names from the server are untrusted.** File and folder names are chosen by
+whoever put the files on the server (not you), so:
 
 * Names that could break out of an lftp command (line breaks and other control
   characters), path tricks (`..`, `/`), names that aren't valid UTF-8, and
-  names with Unicode direction overrides (which make `invoice‮gpj.exe` display
-  as `invoiceexe.jpg`) are never listed, downloaded or uploaded. Inside a
-  downloaded folder, where lftp writes what the server sends, such names are
-  renamed (the bad characters become `_`) before the folder is handed over.
-* Symbolic links inside downloaded folders are not created on your computer,
-  and the app never follows one when it measures, protects or moves files.
-  Links are never uploaded either.
+  names with Unicode direction overrides are never listed, downloaded or
+  uploaded. (A direction override can make a file named `invoice`, U+202E,
+  `gpj.exe` display as `invoiceexe.jpg`.) Inside a downloaded folder, where
+  lftp writes what the server sends, such names are renamed (the bad
+  characters become `_`) before the folder is handed over.
+* Links inside downloaded folders are not created on your computer, and the
+  app never follows one when it measures, protects or moves files. Links are
+  never uploaded either.
 * Names are always shown as plain text, never as formatted text.
-* Nothing is overwritten without your say: downloads pick a free name if one is
-  taken (checked again when the download starts and when it's moved), and
-  uploads ask before replacing anything on the server.
-* lftp's transfer log and command history are switched off; the app's own logs
-  never contain the password. Logs are capped in size.
-* The preparation folder and the app's settings, state and log folders are
-  private to you (`0700`), settings and the transfer list are written
-  atomically, and a damaged file is kept as `*.bad` instead of being
-  overwritten.
 
-And for the connection itself:
+**Nothing is overwritten without your say.** Downloads pick a free name if
+one is taken (checked again when the download starts and when it's moved),
+and uploads ask before replacing anything on the server.
 
-* The server address may contain only the characters a host name or IP address
-  can, so a crafted address can't smuggle commands into lftp.
+**Passwords.**
+
+* A password never appears on a command line, where other users could read
+  it with `ps`. lftp gets it on its standard input; the keyring gets it on
+  `secret-tool`'s standard input.
+* A password is saved only when you tick **Remember on this computer** and
+  a keyring is available (KWallet or another Secret Service keyring, through
+  `libsecret`). Otherwise nothing is saved and you're asked each time. The
+  settings file never holds a password.
+* lftp's scripts are never written to disk. lftp's transfer log and command
+  history are switched off, and the app's own logs never contain the
+  password.
+
+**The connection.**
+
+* The server address may contain only the characters a host name or IP
+  address can, and a user name only letters, digits and `. _ @ + -`, so a
+  crafted value can't smuggle commands into lftp.
 * SFTP host keys are checked strictly against `~/.ssh/known_hosts`, by the
-  browser and by every lftp transfer.
+  server pane and by every lftp transfer. Confirming a new server adds its
+  key there.
 * FTPS checks the certificate before the user name and password are sent, and
   never falls back to plain FTP if the server doesn't offer TLS. File data is
   encrypted too (`PROT P`), reusing the control connection's TLS session as
-  strict servers require.
-* Plain FTP is only used when chosen, and the app says it isn't encrypted (in
-  setup, in Settings and under the window title).
+  strict servers require. A changed certificate is questioned, never accepted
+  silently.
+* Plain FTP is only used when you choose it, and the app says it isn't
+  encrypted (in setup, in Settings and in the header).
 * A transfer only ever runs against the server it was queued for, with that
   server's password.
 
-See [SECURITY.md](../SECURITY.md) to report a problem.
+**Commands run on the server (SFTP).** Besides SFTP itself, the app asks the
+server to run `find` over an SSH command channel, for the first folder after
+connecting and to measure folder sizes (see [Browsing a distant
+server](#browsing-a-distant-server)). The start folder's path is quoted (one
+with characters some shells treat specially is listed over SFTP instead),
+and the paths of folders to measure are sent on the command's input, never
+through the server's shell. If the server doesn't
+allow commands (an SFTP-only account) or has no GNU find, the app uses SFTP
+instead. FTP and FTPS never run commands.
 
-## Progress reporting
+**Files on this computer.**
 
-The remote size is measured up front (an SFTP stat for a file, a walk for a
-folder), then bytes on disk are polled every second, partially written files
-included. Because lftp writes segments at many offsets at once, a file's
-*length* reaches its final value almost immediately, so the app reads
-*allocated blocks* (`st_blocks * 512`, clamped to the length) instead, which is
-what actually grows with real data. Speed is a smoothed rate and the time left
-comes from that. For an upload, the app reads how far lftp has read the file
-(or, for a folder, how much it has read in total) from `/proc`, minus what is
-still waiting unsent in the connection, so the bar follows what the server has
-actually received. The connection count in Details is, for SFTP, the number of
-`ssh` processes lftp has running and, for FTP and FTPS, lftp's established
-connections to the server's port; both are read from `/proc`.
+* The preparation folder and the app's settings, state and log folders are
+  private to you (`0700`, files `0600`). Settings and the transfer list are
+  written atomically, and a damaged one is kept as `*.bad` instead of being
+  overwritten.
+* Each transfer's log is trimmed to its last 4 MB once it passes 16 MB, and
+  logs older than 30 days are deleted when the app starts (except those of
+  transfers still in the list).
 
 ## Where things live
 
@@ -507,20 +839,39 @@ connections to the server's port; both are read from `/proc`.
 | --- | --- |
 | `~/.config/ftptus/settings.json` | Settings, saved servers (no passwords) and recent folders |
 | `~/.config/ftptus/trusted_certificates.json` | FTPS certificates you chose to trust |
+| `~/.config/ftptus/instance.lock` | Keeps to one running copy (with `ftptus.sock` in `$XDG_RUNTIME_DIR`) |
 | `~/.local/state/ftptus/queue.json` | The transfers list, so it survives a restart |
-| `~/.local/state/ftptus/logs/<job>.log` | Each transfer's lftp output (Details) |
+| `~/.local/state/ftptus/logs/<transfer>.log` | Each transfer's lftp output (Details › Technical log) |
 | `*.bad` next to either file | A damaged settings or list file, kept for you to look at |
-| `~/.cache/ftptus/staging/` | Default preparation folder |
+| `~/.cache/ftptus/staging/` | The default preparation folder |
+| `~/.cache/ftptus/resume/` | Copies of lftp's progress files, so a download resumes where it stopped |
+| `~/.ssh/known_hosts` | Not the app's own: SFTP server keys you confirmed are added here |
 
-These follow `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`. Set
-`FTPTUS_HOME` to move all of the app's own files somewhere else, for
-a portable copy or a test run; unlike changing `XDG_CONFIG_HOME`, it leaves
-KDE's theme settings visible, so the app still looks the way it normally does.
+These follow `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`.
+
+Set `FTPTUS_HOME` to move all of the app's own files somewhere else, for a
+portable copy or a test run: settings go to `$FTPTUS_HOME/config`, the
+transfers list and logs to `$FTPTUS_HOME/state`, the preparation folder and
+progress copies to `$FTPTUS_HOME/cache`, and the instance socket to
+`$FTPTUS_HOME` itself. Unlike changing `XDG_CONFIG_HOME`, it leaves KDE's
+theme settings visible, so the app still looks the way it normally does.
+
+On a Mac the places differ; see [macOS (preview)](#macos-preview).
+
+## Command line
+
+| Command | What it does |
+| --- | --- |
+| `ftptus` | Start the app, or bring the running one forward |
+| `ftptus --verbose` (or `-v`) | Write detailed (debug) messages to the terminal, to find out why something fails |
+| `ftptus --version` | Print the version and stop |
+
+Qt's own options (`-platform`, `-style` and so on) pass through. If the app
+crashes, starting it with `ftptus --verbose` from a terminal shows the error.
 
 ## Tests
 
-Unit tests (offline, hermetic, standard library only; they also run during the
-package build):
+Unit tests (offline and sandboxed; they also run during the package build):
 
 ```bash
 python -m unittest discover -s tests/unit -t .
@@ -528,7 +879,7 @@ python -m unittest discover -s tests/unit -t .
 
 Some of them talk to real servers that the tests start on 127.0.0.1:
 
-* `test_ftp_live.py` (the browsing connection and certificate trust) and
+* `test_ftp_live.py` (the server pane's connection and certificate trust) and
   `test_lftp_ftp_live.py` / `test_lftp_upload_live.py` (the real lftp,
   downloading and uploading) use local FTP, FTPS and implicit-FTPS servers
   when `python-pyftpdlib` and `python-pyopenssl` are installed;
@@ -539,27 +890,27 @@ Some of them talk to real servers that the tests start on 127.0.0.1:
   throwaway keys and settings, for SFTP uploads.
 
 Each skips itself if what it needs isn't there. `tests/ftp_e2e.py` drives the
-real window against the FTP servers: it trusts a self-signed certificate,
-browses, and downloads and uploads files and folders over each kind, checking
-every byte.
+real window against those FTP servers: it trusts a self-signed certificate,
+browses, downloads and uploads files and folders over each kind (checking
+every byte), and makes, renames and deletes on the server.
 
-Interface previews render every component in every state, in Breeze Dark and
-Light, offscreen and with made-up drives and data:
+Interface previews render every part of the window in every state, in light
+and dark, offscreen and with made-up drives and data:
 
 ```bash
 for f in tests/previews/*.py; do python3 "$f"; done
 ```
 
-`tests/smoke_gui.py` checks the main journeys on your real Wayland session
-(offline, one window opens briefly).
+`tests/smoke_gui.py` checks the main journeys in your real desktop session
+(offline; one window opens briefly).
 
-The same tests run on a Mac too, for the port. Tests of Linux's own
-interfaces (`/proc`, the mount table, `secret-tool`, `notify-send`, the
-desktop trash, Linux wording) skip themselves there, and `test_macos*.py`
-tests what stands in for them; tests that need names that aren't UTF-8, or
-two names that differ only in case, skip on a disk that can't store them.
+The same tests run on a Mac too. Tests of Linux's own interfaces (`/proc`,
+the mount table, `secret-tool`, `notify-send`, the desktop trash, Linux
+wording) skip themselves there, and `test_macos*.py` tests what stands in
+for them; tests that need names that aren't UTF-8, or two names that differ
+only in capitals, skip on a disk that can't store them.
 
-`tests/acceptance.py` runs the live acceptance tests against the server and
+`tests/acceptance.py` runs live acceptance tests against a real server and
 **downloads real data**; see `python3 tests/acceptance.py --help`.
 
 Before publishing, `python3 tools/privacy_check.py --history` checks every
@@ -567,15 +918,29 @@ commit for personal details (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## macOS (preview)
 
-A Mac version is being tested. It isn't released yet: there is nothing to
-download, and how to install it will be written here once it is ready. It
-will be an unofficial app, not from the App Store. Apart from what this
-section says, it works as the rest of this guide describes. What already works the Mac way:
+A Mac version is being tested. **It isn't released yet**: there is nothing
+to download, and how to install it will be written here when it is ready.
+It will be an unofficial app, not from the App Store. Apart from what this
+section says, it works as the rest of this guide describes.
+
+**The draft app.** Developers can build a draft `FTPtus.app` with
+`packaging/macos/build.py` (see [macos-port.md](macos-port.md)). It is:
+
+* for **Apple Silicon** Macs only;
+* **ad-hoc signed**, not signed or checked by Apple. The first time, macOS
+  refuses to open it; then go to **System Settings › Privacy & Security ›
+  Open Anyway**, and open it again;
+* carrying **its own lftp**, which needs **macOS 15** or newer. On macOS 14
+  the app uses Homebrew's lftp instead (`brew install lftp`). Run from the
+  source, FTPtus always needs Homebrew's lftp; if it's missing, the app says
+  which command to run. `ssh` comes with macOS.
+
+What works the Mac way:
 
 * **Passwords in the Keychain.** *Remember on this computer* keeps the
   password in the macOS Keychain (one item per account, named "FTPtus"),
-  with the same checks as on Linux. As the app isn't signed by Apple, the
-  Keychain may ask again whether FTPtus may use the password after each
+  with the same checks as on Linux. Because the app isn't signed by Apple,
+  the Keychain may ask again whether FTPtus may use the password after each
   update.
 * **Notifications** appear as ordinary macOS notifications.
 * **The menu bar.** The **FTPtus** menu has About FTPtus, **Settings…**
@@ -584,69 +949,73 @@ section says, it works as the rest of this guide describes. What already works t
   (`⌘↑`), as in the Finder, for the pane you're in or the one you used
   last; while you're in Transfers they're off, because there `⌘↑` moves a
   transfer up the list. **Window** has Minimize (`⌘M`) and Zoom.
-* **Shortcuts.** Where this guide says `Ctrl`, the Mac uses `⌘`: `⌘D`
-  downloads, `⌘U` uploads, `⌘L` types a path, and so on. A few keys are
-  the Finder's instead:
-  * **Show hidden files** is `⇧⌘.` (`⌘H` hides the app on a Mac).
-  * **Move to trash** is `⌘⌫` as well as `Delete` (on most Mac keyboards
-    that's `Fn+⌫`), and **delete for good** is `⌥⌘⌫` as well as
-    `Shift+Delete`. `⌘⌫` also deletes on the server and removes a
-    transfer from the list. They act in the lists only: in a text box
-    `⌘⌫` deletes text.
-  * **Back** and **Up one folder** are `⌘[` and `⌘↑` (the Go menu); the
-    tooltips name those.
+* **Keys.** `⌘` replaces `Ctrl` (see [Keyboard
+  shortcuts](#keyboard-shortcuts)). A few follow the Finder instead:
+  **Show hidden files** is `⇧⌘.` (`⌘H` hides the app on a Mac); **Move to
+  trash** is `⌘⌫` as well as `Delete` (on most Mac keyboards that's
+  `Fn+⌫`); **delete for good** is `⌥⌘⌫` as well as `Shift+Delete`. `⌘⌫`
+  also deletes on the server and removes a transfer from the list. They act
+  in the lists only: in a text box `⌘⌫` deletes text.
 * **Quitting and logging out.** `⌘Q`, Quit in the Dock and closing the
   window all ask "Quit anyway?" while transfers are running, as on Linux,
   and *Keep going* cancels the quit. Logging out, restarting or shutting
-  down pauses them without asking, as logging out does on Linux.
+  down pauses them without asking.
 * **Folder permissions.** macOS asks before an app may use Downloads, the
   Desktop, Documents or an external drive. If it said no, FTPtus says so
   and how to fix it: allow FTPtus in **System Settings › Privacy & Security
   › Files and Folders**, then try again.
 * **Names a Mac drive can't store.** Mac drives refuse file names that
   aren't valid UTF-8. Such a name inside a downloaded folder is left out and
-  named in Details (see [Using it](#using-it)); everything else arrives.
+  named in Details (see [When something goes
+  wrong](#when-something-goes-wrong)); everything else arrives.
 * **External drives.** exFAT and FAT drives work as on Linux: downloads
-  are put together on the Mac's own disk, then moved across (see
-  [NTFS, exFAT and FAT destinations](#ntfs-exfat-and-fat-destinations)).
-  A Mac can open drives formatted for Windows (NTFS) but can't save to
-  them, so a download there stops at once and says so.
+  are prepared on the Mac's own disk, then moved across (see [External
+  drives and network shares](#external-drives-and-network-shares)). A Mac
+  can read drives formatted for Windows (NTFS) but can't save to them, so a
+  download there stops at once and says so.
 * **Network shares.** A download to a share (SMB, NFS, AFP, WebDAV) is
-  put together in the preparation folder on the Mac's own disk at full
-  speed, then copied to the share in one pass ("Moving to …"): lftp's many
-  parallel writes are very slow over the Mac's SMB client. The
-  preparation folder needs room for the download while it's prepared. The
-  window measures a download into a share on a separate thread, so a slow
-  share never freezes it.
-* **Capitals.** A Mac's drive treats "ep.mkv" and "EP.mkv" (and "é" written
-  two ways) as one name. A folder holding both gets "ep (2).mkv" for the
-  second, and Details says so (see [Using it](#using-it)).
-* **lftp.** The app will carry its own copy of lftp. Run from the source,
-  FTPtus needs lftp from [Homebrew](https://brew.sh) (`brew install lftp`);
-  if it's missing, the app says which command to run. `ssh` comes with
-  macOS.
+  prepared in the preparation folder on the Mac's own disk at full speed,
+  then copied to the share in one pass ("Moving to …"): lftp's many
+  parallel writes are very slow over the Mac's SMB client. The preparation
+  folder needs room for the download while it's prepared. Progress into a
+  share is measured on a separate thread, so a slow share never freezes the
+  window.
+* **Capitals.** A Mac's drive normally treats "report.pdf" and
+  "Report.pdf" (and "é" written two ways) as one name. The app finds this
+  out with its probe file, and a folder holding both gets "report (2).pdf"
+  for the second, and Details says so (see [Capitals in
+  names](#capitals-in-names)).
 * **The look.** FTPtus follows the Mac's light or dark appearance (or the
   one you choose), with KDE's Breeze icons, which come with the app. Menus,
   dialogs and notifications are the Mac's own.
 * **Behind the scenes.** macOS has no `setpriv`, so a small helper process
-  stops lftp if the app quits or is killed. A file moved from the preparation
-  folder to a drive is flushed with `F_FULLFSYNC` before the prepared copy
-  is removed. Upload progress is read through macOS's own process
-  information instead of `/proc`. FTPS uploads keep to TLS 1.2 there too, through an OpenSSL
-  setting, because Homebrew's lftp is built with OpenSSL.
+  stops lftp if the app quits or is killed. A file moved from the
+  preparation folder to a drive is flushed with `F_FULLFSYNC` before the
+  prepared copy is removed. Upload progress is read through macOS's own
+  process information instead of `/proc`. FTPS uploads keep to TLS 1.2
+  there too, through an OpenSSL setting, because the Mac's lftp is built
+  with OpenSSL.
 
 The app's own files live in `~/Library/Application Support/FTPtus`
 (`settings.json`, `trusted_certificates.json`, and `state/` for the
 transfers list and logs) and `~/Library/Caches/FTPtus` (the preparation
-folder). `FTPTUS_HOME` works as on Linux.
+folder and progress copies). `FTPTUS_HOME` works as on Linux. To see why the
+draft doesn't start, run
+`/Applications/FTPtus.app/Contents/MacOS/FTPtus --verbose` in Terminal.
 
 Still being tested: real external drives (exFAT and FAT work on disk
-images; a USB stick and an NTFS drive haven't been tried yet) and the app
-itself. The developers' plan and progress log are in [macos-port.md](macos-port.md).
+images; a USB stick and an NTFS drive haven't been tried yet). The
+developers' plan and progress log are in [macos-port.md](macos-port.md).
 
 ## Not in this version
 
-Folder sync, recurring schedules, a tray icon.
+- Folder sync, and recurring schedules (**Start later** is one set time).
+- A tray icon.
+- A speed limit.
+- Checksums for downloads: nothing compares a downloaded file's contents with
+  the server's. (Uploads are checked by size on arrival.)
+- Proxy support: FTPtus has no proxy setting, and FTP transfers ignore an
+  `ftp_proxy` in the environment.
 
 There will be no Windows version.
 

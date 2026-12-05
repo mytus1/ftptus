@@ -4,19 +4,24 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>FTPtus</name>
-  <summary>SFTP, FTPS and FTP client that downloads at full line speed</summary>
+  <summary>Two-pane SFTP, FTPS and FTP client</summary>
   <description>
     <p>
-      FTPtus shows the files on an SFTP, FTPS or FTP server and downloads them with
-      lftp, using many connections at once so that a server far away still fills
-      your internet connection.
+      FTPtus shows this computer and an SFTP, FTPS or FTP server side by side.
+      Tick files and folders on either side, then download or upload them. Each
+      transfer is run by lftp, which fetches every download in up to 16 parts at
+      once, so a server far away isn't held to the speed of a single connection.
     </p>
     <ul>
-      <li>Tick files and folders, choose where to save, and press Download</li>
-      <li>Downloads to Windows-formatted drives are prepared on this computer first, then moved</li>
-      <li>Pause, resume and retry: downloads carry on where they stopped</li>
-      <li>Signs in with your SSH key, or a password kept in your keyring</li>
-      <li>Checks FTPS certificates and asks before trusting a self-signed one</li>
+      <li>Two panes: this computer on the left, the server on the right, with drag and drop both ways</li>
+      <li>New folder, rename and delete on both sides; on this computer, deleted items go to the trash</li>
+      <li>Uploads ask before replacing anything on the server</li>
+      <li>Saved servers: switch between every server you have set up</li>
+      <li>One list of transfers to pause, resume, reorder, or start later at a set time</li>
+      <li>Downloads to drives formatted for Windows are prepared on this computer first, then moved</li>
+      <li>Signs in with your SSH key or a password, or as a guest on FTP servers that don't ask you to sign in</li>
+      <li>Remembers a password in your keyring only when you ask and a keyring is available</li>
+      <li>Checks SSH host keys and FTPS certificates, and asks before trusting a self-signed one</li>
     </ul>
   </description>
   <launchable type="desktop-id">ftptus.desktop</launchable>

@@ -7,30 +7,49 @@ in plain words, and it never loses or overwrites anyone's files.
 ## Before you start
 
 - **Linux is the main platform** (developed on Arch/CachyOS with KDE Plasma
-  on Wayland). A macOS version is in preview: read `docs/macos-port.md`
-  before changing anything for it. Windows is out of scope.
+  on Wayland). A Mac version exists only as an unreleased draft: an
+  ad-hoc-signed app for Apple Silicon, not from the App Store. Read
+  `docs/macos-port.md` before changing anything for it. Windows is out of
+  scope.
 - **Linux must not get worse.** Code for another platform goes beside the
   Linux code, never in place of it.
-- `DESIGN.md` is the UI specification; `docs/guide.md` explains how transfers
-  are run.
+- `DESIGN.md` is the UI specification; `docs/guide.md` explains every
+  feature and how transfers are run.
 
 ## Running the checks
 
-Every change must pass all of these (they are offline and sandboxed: nothing
-touches your own settings, files or servers):
+Every change must pass all of these:
 
 ```bash
 python -m unittest discover -s tests/unit -t .        # unit tests
 for f in tests/previews/*.py; do python3 "$f"; done      # every screen, light and dark
 python3 tests/smoke_gui.py                             # the real window on your desktop
 python3 tests/ftp_e2e.py                               # real window vs local FTP/FTPS servers
+(cd packaging/arch && ./build.sh)                      # the Linux package (runs the unit tests and namcap)
+python3 tools/privacy_check.py --history               # no personal details in any commit
 ```
 
-`tests/ftp_e2e.py` and the live unit tests need `python-pyftpdlib` and
-`python-pyopenssl`; they skip themselves without them. The previews write
-screenshots to `ftptus-previews` in the system's temporary folder
-(`/tmp/ftptus-previews/` on Linux, or `$PREVIEW_OUT`): look at them when you
-change the UI.
+None of them connects to a server outside your computer or touches your own
+settings or files: the app's own files go to a temporary folder. Some do
+more than run quietly:
+
+- `tests/smoke_gui.py` opens a real window on your desktop for a moment.
+- `tests/ftp_e2e.py` and some unit tests start local FTP and FTPS servers on
+  127.0.0.1; they need `python-pyftpdlib` and `python-pyopenssl`, and skip
+  themselves without them.
+- One live unit test (`test_lftp_upload_live.py`) starts `sshd` as you on
+  127.0.0.1, with throwaway keys and settings, to test SFTP uploads; it skips
+  itself if `sshd` isn't there or you can't sign in to it.
+- `build.sh` builds from the committed HEAD, so commit first. It needs
+  `base-devel`, `git`, `pacman-contrib` and the Python build tools (see the
+  guide's [Install](docs/guide.md#install) section).
+
+The previews write screenshots to `ftptus-previews` in the system's
+temporary folder (`/tmp/ftptus-previews/` on Linux, or `$PREVIEW_OUT`): look
+at them when you change the UI.
+
+`tests/acceptance.py` is different: it talks to a real server and downloads
+real data. Run it only against a server and files you may use.
 
 The same checks run on macOS (from a virtual environment with the packages
 from pip, and lftp from Homebrew; see `docs/macos-port.md`). There:
@@ -39,7 +58,7 @@ from pip, and lftp from Homebrew; see `docs/macos-port.md`). There:
   `notify-send`, the desktop trash, Linux wording) skip with "tests Linux's
   own interfaces"; `tests/unit/test_macos*.py` test what stands in for them;
 - tests that need file names that aren't UTF-8, or two names that differ
-  only in case, skip on a disk that can't store them (APFS by default);
+  only in capitals, skip on a disk that can't store them (APFS by default);
 - `tests/smoke_gui.py` checks for the native `cocoa` platform instead of
   Wayland.
 
@@ -61,7 +80,7 @@ Any change must still pass every check on Linux.
 ## Keeping personal details out
 
 Use made-up names in tests, examples and screenshots (`sftp.example.com`,
-`user`, invented film and folder titles), never your own servers, user names
+`user`, invented file and folder names), never your own servers, user names
 or files. To have git refuse commits that contain your personal details:
 
 ```bash
@@ -69,8 +88,9 @@ or files. To have git refuse commits that contain your personal details:
 ```
 
 Then list the words to refuse (your name, e-mail addresses, host names…) in
-`.privacy-words` at the top of the repository; git ignores that file.
-`python3 tools/privacy_check.py --history` checks every commit.
+`.privacy-words` at the top of the repository; git ignores that file. The
+hooks check every commit, its message and every push;
+`python3 tools/privacy_check.py --history` checks every commit so far.
 
 ## Licence
 

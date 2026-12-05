@@ -27,8 +27,8 @@ instructions, calm to look at, and never show jargon.
 | remote, host, "your server" | the server |
 | job, queue, task | download(s) / upload(s); the list is "Transfers" |
 | phase, state | (just the status words below) |
-| destination, local path, target | Save to (downloads) · Upload to (uploads) |
-| staging, filesystem, NTFS, mount | "goes to this computer first, then moves to Media" |
+| destination, local path, target | To (the Transfers column), or the folder's real path |
+| staging, filesystem, NTFS, mount | "goes to this computer first, then moves to Backup" |
 | lftp, pget, mirror, segments, connections | (Advanced settings / Details only) |
 | host key, fingerprint | only in the "first time connecting" check, explained |
 | error, exception, exit status | "Couldn't …" + what to do |
@@ -50,19 +50,19 @@ drawing below is the original single-pane window.
 ┌ header ────────────────────────────────────────────────────────────────┐
 │ [icon] FTPtus        (● Connected)   [Reconnect] [⚙] [☰]  │
 ├ browser (BrowserPanel) ────────────────────────────────────────────────┤
-│ Folders        │ [‹] [↑]  / › home › user › TV Shows  [Filter…] [⟳] │
+│ Folders        │ [‹] [↑]  / › home › user › Projects  [Filter…] [⟳] │
 │ /home/user     │ ☐  Name                              Size   Modified  │
-│   ▸ TV Shows   │ ☐  📁 Some.Show.S01                 6.2 GB  Today   │
-│   ▸ Films      │ ☐  🎞 Parakeets.2025…mkv               4.1 GB  Yesterday│
+│   ▸ Projects   │ ☐  📁 Project.Files                 6.2 GB  Today   │
+│   ▸ Notes      │ ☐  📄 Snapshots.2025…zip               4.1 GB  Yesterday│
 ├ download bar (DownloadBar) ────────────────────────────────────────────┤
-│ 2 items · 10.3 GB  Clear   ⓘ Save to [▣ Media › TV Shows ⌄] [Download] │
+│ 2 items · 10.3 GB  Clear  ⓘ Save to [▣ Backup › Projects ⌄] [Download] │
 ├ downloads (DownloadsPanel) ────────────────────────────────────────────┤
-│ Downloads  1 downloading · 41.5 MB/s · 1 waiting      [Clear finished] │
+│ Transfers  1 downloading · 41.5 MB/s · 1 waiting      [Clear finished] │
 │ ┌────────────────────────────────────────────────────────────────────┐ │
-│ │ Name ▴           Status                 Progress  Size    Save to  │ │
-│ │ 📁 Some.Show.S01 Downloading            ███░ 39%  2.4 GB  Media     │ │
-│ │ 🎞 Parakeets…mkv Waiting · next in line ░░░░      4.1 GB  Media     │ │
-│ │ 📁 Music         Done                   ████ 100% 9.0 GB  Downloads │ │
+│ │ Name ▴           Status                 Progress  Size    To       │ │
+│ │ 📁 Project.Files Downloading            ███░ 39%  2.4 GB  Backup    │ │
+│ │ 📄 Snapshots…zip Waiting · next in line ░░░░      4.1 GB  Backup    │ │
+│ │ 📁 Plans         Downloaded             ████ 100% 9.0 GB  Downloads │ │
 │ └────────────────────────────────────────────────────────────────────┘ │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -89,8 +89,8 @@ directly except where their contract says so.
 * `ftptus/humanize.py` — `friendly_size`, `friendly_speed`,
   `friendly_eta` ("about 9 min left"), `friendly_date` ("Yesterday, 14:32").
 * `ftptus/places.py` — `describe(path) -> Place` with `.title`
-  ("Downloads", "Media", "Media › TV Shows"), `.drive` ("This computer",
-  "Media"), `.free`, `.needs_staging`; `known_places(recent)`.
+  ("Downloads", "Backup", "Backup › Projects"), `.drive` ("This computer",
+  "Backup"), `.free`, `.needs_staging`; `known_places(recent)`.
 * `ftptus/messages.py` — `friendly_error(raw, destination)` and
   `friendly_connect_error(kind, raw)` → `(headline, advice)`.
 
@@ -100,22 +100,28 @@ app's own copy of the Breeze icons it uses, `ftptus/macos/icons`).
 
 ## Download status wording (exact — the panel and Details must agree)
 
+The table shows the current words (`downloads_panel.card_state`); the
+Round 2 and Round 3 notes below record when they changed.  Uploads use the
+same lines with "Uploading", "Uploaded", "Couldn't upload" and "uploaded".
+
 | State (`jobs.Phase`) | Status line | Bar | Primary button |
 |---|---|---|---|
-| QUEUED | `Waiting to start` (or `Waiting — starts when the current download finishes` if another is active) | empty, muted | — |
-| SIZING | `Getting ready…` | sweeping (None) | — |
+| QUEUED | `Waiting · next in line`, `Waiting · 2nd in line`…; a reason instead when there is one: `Waiting for Backup to be plugged in`, `Waiting for a connection to sftp.example.com`, `Waiting · starts at 23:00` (Round 4); `Waiting to start` only when no place in line is known | empty, muted | Pause |
+| SIZING | `Getting ready…` | sweeping (None) | Pause |
 | DOWNLOADING | `Downloading · 2.4 of 6.2 GB · 41.5 MB/s · about 2 min left` (drop unknown parts; no total → `2.4 GB so far`) | accent | Pause |
-| MOVING | `Moving to Media · 43%` | accent | — |
-| DONE | `Done · 6.2 GB` | full, success | Open folder |
-| PAUSED | `Paused · 2.0 of 5.6 GB downloaded` | muted | Resume |
-| CANCELLED | `Stopped · 1.1 of 9.0 GB downloaded` | muted | Resume |
-| FAILED | `Couldn't finish — {headline}` + advice line | danger | Try again |
+| MOVING | `Moving to Backup · 43% · about 3 min left` | accent | — |
+| DONE | `Downloaded · 6.2 GB` / `Uploaded · 6.2 GB` | full, success | Open folder (download) / Show on the server (upload) |
+| PAUSED | `Paused · 2.0 of 5.6 GB downloaded`; the list's Status column says `Paused · downloading` / `Paused · uploading` | muted | Resume |
+| CANCELLED | shown exactly like PAUSED ("Stopped" is retired, Round 2) | muted | Resume |
+| FAILED | `Couldn't download · {headline}` / `Couldn't upload · {headline}` + advice line | danger | Try again |
 
 The list splits this line into columns (see DownloadsPanel); the whole line
-is the row's tooltip and what Details says.  The primary button is now the
-row menu's first item and the Details footer.  Every row's right-click menu:
-Pause / Resume / Try again (whichever apply), Open folder, Details, Copy
-server path, Remove from list.  Connections count shows in Details only.
+is the row's tooltip and what Details says.  The primary button is the row
+menu's first item, a small button at the row's end and the Details footer.
+Every row's right-click menu: Pause / Resume / Try again (whichever apply),
+Open folder, Show on the server, Details, Copy server path, Move to top /
+up / down / to bottom, Remove from list.  Connections count shows in
+Details only.
 
 ## Component contracts
 
@@ -148,11 +154,13 @@ class DownloadsPanel(QWidget):
 A compact transfer list in the FileZilla / SmartFTP manner, not cards.
 Binds to `manager.job_added/job_changed/job_removed/jobs_reset`.
 
-* **Header row** (one button tall): "Downloads", the live summary (short of
-  room it leaves out the least important parts first), and `Resume all` (two
-  or more paused, `manager.resume_all()`), `Try all again` (two or more
-  failed, `manager.retry_all()`), `Clear finished` (anything done,
-  `manager.clear_finished()`) — each shown only when it applies.
+* **Header row** (one button tall): "Transfers", the live summary (short of
+  room it leaves out the least important parts first), and `Pause all` (two
+  or more running or waiting), `Resume all` (two or more paused,
+  `manager.resume_all()`), `Try all again` (two or more failed,
+  `manager.retry_all()`), `Clear finished` (anything done,
+  `manager.clear_finished()`) — each shown only when it applies — and
+  `Start later…` (Round 4).
 * **The list**, in a card like the file list: a `QTreeView` over
   `DownloadsModel` (`QAbstractTableModel`) through a `QSortFilterProxyModel`.
   One single-line row per download, every download (no "finished earlier"
@@ -161,21 +169,22 @@ Binds to `manager.job_added/job_changed/job_removed/jobs_reset`.
   | Column | Shows | Sorts by |
   |---|---|---|
   | Name | file/folder icon + name, middle-elided | name, numbers in order |
-  | Status | the wording table's words without the numbers: `Downloading`, `Moving to Media`, `Getting ready…`, `Waiting · next in line` / `Waiting for Media to be plugged in`, `Done`, `Paused`, `Couldn't finish · {reason}`; the words in their tone (done green, couldn't finish red, waiting for a drive orange, waiting muted) | phase: under way, getting ready, waiting (by place in line), paused, couldn't finish, done |
+  | Status | the wording table's words without the numbers: `Downloading` / `Uploading`, `Moving to Backup`, `Getting ready…`, `Waiting · next in line` / `Waiting for Backup to be plugged in`, `Downloaded` / `Uploaded`, `Paused · downloading` / `Paused · uploading`, `Couldn't download · {reason}` / `Couldn't upload · {reason}`; the words in their tone (finished green, couldn't red, waiting for a drive orange, waiting muted) | phase: under way, getting ready, waiting (by place in line), paused, couldn't finish, finished |
   | Progress | slim painted bar in the wording table's tone (sweeps while unknown) + `43%` (never 100% before it is) | fraction shown |
   | Size | `2.4 of 6.2 GB` while partly there, else the total; moving: moved of total | bytes |
   | Speed | `41.5 MB/s` while downloading; moving: once known | bytes per second |
   | Time left | `about 2 min` (friendly_eta without "left") | seconds, unknown last |
-  | Save to | place icon + `Media › TV Shows`; tooltip "Saves to {folder}" | place name |
+  | To | place icon + `Backup › Projects`, or a server icon + the server path for an upload (Round 3; was "Save to") | place name |
 
   Default order is the queue order (the order added = the order they start;
-  a new download joins the end and is scrolled into view).  Clicking a
+  a new download joins the end and is scrolled into view; Round 4 lets the
+  person reorder it).  Clicking a
   column title sorts by it, again reverses, a third time goes back to the
   queue order; the sort indicator shows.  Every column is resizable by
   dragging (`QHeaderView.Interactive`); until the person resizes one, widths
   come from the font: each column at a comfortable width, Name gets the
   rest, Status widens for a short failure reason when there's room; short of
-  room Save to, Size, Time left, Progress and Status give way, then the list
+  room To, Size, Time left, Progress and Status give way, then the list
   scrolls sideways.  The last column stretches.  Right-click on the titles:
   show/hide columns (not Name) and "Reset columns".  The window keeps
   `header_state()` in its settings and hands it to `restore_header_state()`
@@ -185,14 +194,16 @@ Binds to `manager.job_added/job_changed/job_removed/jobs_reset`.
   key: the menu for the selection — Pause / Resume / Try again (only those
   that apply to some of them), Open folder (when they share one), Details
   (one selected; the bold default), Copy server path(s) (Ctrl+C), Remove
-  from list (Delete; running ones are ended first by `manager.remove`, no
-  question asked, the files stay).  Double-click or Enter → Details.  Hover
+  from list (Delete; the files stay).  Finished and failed ones go at once
+  (`manager.remove`); running, waiting or paused ones are paused and taken
+  off the list, with "Removed … · Undo" in the header for 8 s (Ctrl+Z also
+  undoes), and only then removed.  Double-click or Enter → Details.  Hover
   and selection are the file list's soft rounded fills; the keyboard's row
   gets a ring.  Tooltips: the name; the whole status line + advice; the
   folder — all through `plain_tooltip`.  Names are only ever plain text;
   control characters show as `�`.
-* **Empty state**: one muted line in the card, "No downloads yet — tick files
-  above, then press Download."  The panel's minimum height stays about one
+* **Empty state**: one muted line in the card, "No transfers yet — tick files
+  above, then press Download or Upload."  The panel's minimum height stays about one
   line; the splitter decides the rest.
 * **Speed**: a `job_changed` works out that one row's state again and emits
   `dataChanged` for that row only if something changed — no resets, no
@@ -244,7 +255,8 @@ column takes up the slack, scrolling sideways if they're wider than the list.
 Right-click on the titles: *Fit columns to the window*. Widths and sort order
 are saved in settings (`file_columns`, via `FileList.column_state()` /
 `restore_column_state()`). Click a row to tick it, double-click/Enter or the
-row's `›` to open a folder. Ticking a folder whose size is unknown emits `size_requested`.
+row's `›` to open a folder (superseded by Round 4: one click ticks a folder too, and
+the `›` is only a marker). Ticking a folder whose size is unknown emits `size_requested`.
 Right-click: Download, Open, Measure size (folders), Copy server path.
 States: loading (spinner "Opening folder…"), empty ("This folder is empty"),
 error ("Couldn't open this folder" + friendly reason + Try again → refresh),
@@ -272,7 +284,7 @@ One slim row, a button's height plus `XS` above and below (40 px at the
 default font), no frame of its own: it lines up with the browser's edges like
 the action row under a file list.
 
-    2 items · 20.5 GB  Clear   [⚠ problem, if any]   ⓘ Save to [▣ Media › TV Shows  726 GB free ⌄] [Download]
+    2 items · 20.5 GB  Clear   [⚠ problem, if any]   ⓘ Save to [▣ Backup › Projects  726 GB free ⌄] [Download]
 
 Left: the summary ("Nothing selected — tick files or folders above" muted,
 "3 items · 4.2 GB", "2 items · 731 MB + 1 folder (measuring…)") and the
@@ -281,7 +293,7 @@ a muted "Save to", the picker (place icon, the place title middle-elided, its
 free space muted, ⌄; the menu lists `known_places(recent)` plus "Choose
 another folder…" and, for a preparation-folder problem, "Change preparation
 folder…") and Download. When the destination needs staging, "Goes to this
-computer first, then moves to Media automatically" is the tooltip of the
+computer first, then moves to Backup automatically" is the tooltip of the
 picker and of a small ⓘ beside "Save to" — never a second line. A problem (won't
 fit, drive not plugged in, not connected with items ticked) is a soft warning
 chip just before "Save to": ⚠ and the sentence, shortened to whole sentences
@@ -324,14 +336,14 @@ class DetailsDialog(QDialog):      # "Download details"
 class AboutDialog(QDialog):
     def __init__(self, parent=None): ...
 ```
-Settings: plain options first (notify when finished; how many downloads at
-once), then a collapsed **Advanced** section (connections per file =
+Settings: plain options first (how many transfers at once; notify when
+finished; Appearance, Round 3), then a collapsed **Advanced** section (connections per file =
 segments, files at once inside a folder = parallel, preparation folder for
 Windows-formatted drives = staging with a picker of disks and free space,
 detailed logs = verbose) and "Restore defaults". Details: name, friendly
-status, a facts list (From, Save to, Size, Downloaded, Prepared in — only if
-staged, Connections), the friendly error if failed, and a collapsed
-"Technical log" (monospace, last ~500 lines of `job.log_path`) with Copy.
+status, a facts list (From, To, How — only if staged, Size, Connections),
+the friendly error if failed, and a collapsed "Technical log" (monospace,
+last ~500 lines of `job.log_path`) with Copy and Open log file.
 
 ## Working rules for everyone building a component
 
@@ -341,8 +353,8 @@ staged, Connections), the friendly error if failed, and a collapsed
   `humanize.py`, `places.py`, `messages.py`). Need a shared change? Put a
   local helper in your file and list the suggestion in your report.
 * **No network, ever.** No server connections, no `lftp`/`ssh`/`rclone`, no
-  `SftpBackend.connect`. A real download test is running in the background
-  on the user's connection.
+  `SftpBackend.connect`. Live tests against a real server download real data
+  and need the user's permission.
 * **Don't look at the user's files.** Never list or read anything outside this
   repository (drives, `~/Downloads`, `~/.ssh`, `~/.config`, `/run/media`,
   `/mnt`). In previews call `install_fakes()` first so nothing queries real
@@ -367,13 +379,15 @@ staged, Connections), the friendly error if failed, and a collapsed
 **Downloads wording and actions** (`downloads_panel.py`, `details_dialog.py`)
 * QUEUED: `Waiting · next in line`, `Waiting · 2nd in line`, `Waiting · 3rd in line`…
   (position among waiting downloads). If `job.waiting_reason` is set, show it
-  instead (e.g. `Waiting for Media to be plugged in`).
+  instead (e.g. `Waiting for Backup to be plugged in`).
 * CANCELLED is shown exactly like PAUSED (`Paused · 1.1 of 9.0 GB downloaded`,
   Resume). The word "Stopped" and the Stop action are retired. Pause is
   offered for downloading, waiting and getting-ready downloads.
 * FAILED: `Couldn't finish · the server didn't accept the login` (headline
   joined with " · ", first letter lowercased), advice line below as before.
-* MOVING: `Moving to Media · 43% · about 3 min left` (time left from the move
+  Round 3 replaced "Couldn't finish" with `Couldn't download` / `Couldn't
+  upload`, and "Done" with `Downloaded` / `Uploaded`.
+* MOVING: `Moving to Backup · 43% · about 3 min left` (time left from the move
   speed, once known).
 * No connection count in the list (Details only).
 * ~~Downloads that were already Done when the app started collapse into one
@@ -387,7 +401,7 @@ staged, Connections), the friendly error if failed, and a collapsed
   refreshes itself every second while open (no Refresh button); its footer
   carries the card's main action (Pause / Resume / Try again / Open folder;
   for a login failure "Enter password", which calls `on_sign_in`); facts use
-  "How: On this computer first, then moved to Media"; "On the server" is
+  "How: On this computer first, then moved to Backup"; "On the server" is
   the real path on the server (also in the tooltip). Status wording comes from the same helper as the cards.
 
 **Browser** (`browser.py`)
@@ -395,9 +409,12 @@ staged, Connections), the friendly error if failed, and a collapsed
   back when you return. `selected_entries()` returns everything ticked
   anywhere; `selection_changed` emits that full list; `clear_selection()`
   clears it all.
-* Clicking a folder row's name or icon opens it. Ticking a folder needs its
-  tick box or Space; file rows keep click-to-tick. Draw `›` at full muted
-  tone. Folder tooltip: "Click to open · tick the box to download the whole folder".
+* ~~Clicking a folder row's name or icon opens it. Ticking a folder needs its
+  tick box or Space; file rows keep click-to-tick.~~ — replaced in Round 4:
+  one click ticks a folder as it ticks a file, a double-click opens it. Draw
+  `›` at full muted tone. ~~Folder tooltip: "Click to open · tick the box to
+  download the whole folder".~~ (now "Click to tick it for download ·
+  double-click to open").
 * `show_connecting()`: spinner + "Connecting to the server…", no button.
 * `show_offline(headline, message)`: icon + headline + sentence, no button
   (the window's banner carries the actions). `set_connected(False)` still
@@ -451,13 +468,13 @@ or in Settings.
 ├ This computer (LocalPane) ─────────┬ Server (BrowserPanel) ─────────────┤
 │ [▣ Downloads ⌄] / › home › user ›… │ Folders │ [‹][↑] / › srv › files [⟳]│
 │ ☐ Name              Size  Modified │ ▾ /     │ ☐ Name        Size Modified│
-│ ☐ 📁 Photos            —  Today    │  ▾ srv  │ ☐ 📁 Season 1  —   Today   │
-│ ☐ 🎞 holiday.mkv   1.2 GB  Monday  │   ▸ files│ ☐ 🎞 Big.File 4 GB Monday │
+│ ☐ 📁 Photos            —  Today    │  ▾ srv  │ ☐ 📁 Projects  —   Today   │
+│ ☐ 📄 report.pdf    1.2 GB  Monday  │   ▸ files│ ☐ 📄 Big.File 4 GB Monday │
 │ 1 item · 1.2 GB  726 GB free [Upload]│ 2 items · 10 GB         [Download] │
 ├ transfers (DownloadsPanel, titled "Transfers") ─────────────────────────┤
 │ Transfers  1 downloading · 1 uploading · 41.5 MB/s    [Clear finished]  │
-│ ↓ Season 1     Downloading  ███░ 39%  2.4 of 6 GB   To: Downloads       │
-│ ↑ holiday.mkv  Uploading    ██░░ 20%  0.2 of 1.2 GB To: /srv/files      │
+│ ↓ Projects     Downloading  ███░ 39%  2.4 of 6 GB   To: Downloads       │
+│ ↑ report.pdf   Uploading    ██░░ 20%  0.2 of 1.2 GB To: /srv/files      │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 * "This computer" on the left, the server on the right (FileZilla's order);
@@ -482,8 +499,8 @@ or in Settings.
   drag server items onto "This computer" to download into its open folder.
 
 **Name already on the server** (asked once, when queuing an upload)
-* "“holiday.mkv” is already in /srv/files on the server." Buttons:
-  **Replace** · **Keep both** (the new one becomes "holiday (2).mkv") ·
+* "“report.pdf” is already in /srv/files on the server." Buttons:
+  **Replace** · **Keep both** (the new one becomes "report (2).pdf") ·
   **Skip**, plus a "Do the same for the other N" checkbox when more clash.
   For a folder, Replace means "upload into it, replacing files with the same
   names". Nothing is replaced without this question.
@@ -506,8 +523,8 @@ or in Settings.
 * The folder tree always starts at "/" (one top item, "The top of the
   server"), opened down to the start folder, which keeps its real name with
   a small marker and the tooltip "Start folder: <path>". It is never
-  re-rooted. Folders that can't be listed (common above the home folder on
-  shared hosts) keep the one child we know, with no error.
+  re-rooted. Folders that can't be listed (common above the home folder)
+  keep the one child we know, with no error.
 * No horizontal scrolling in the tree: names are shortened in the middle
   with "…" and shown in full in the tooltip.
 * The tree can be hidden (a remembered toggle in the server path row) and
