@@ -224,8 +224,10 @@ python3 tests/ftp_e2e.py
 cd packaging/arch && ./build.sh
 ```
 Everything passes with **no change to a Linux test's expectations**, the
-package builds, namcap shows only the known false positives (lftp, openssh,
-util-linux, qt6-svg "may not be needed"), and the installed package behaves
+package builds, namcap shows only the known false positives (python-asyncssh,
+lftp, openssh, util-linux, qt6-svg "may not be needed"; keyring and
+python-psutil wanted by `ftptus/macos/`, never imported on Linux), and the
+installed package behaves
 as before. Only then release (version bump, both packages).
 
 ## Checks

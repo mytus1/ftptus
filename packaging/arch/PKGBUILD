@@ -17,7 +17,9 @@ license=('MIT')
 # namcap can't see programs started at run time, Qt plugins or modules
 # imported on first use, so it calls python-asyncssh (imported when an SFTP
 # connection starts), lftp, openssh, util-linux and qt6-svg "not needed";
-# they are.
+# they are.  It also asks for python-keyring and python-psutil: only the
+# macOS stand-ins in ftptus/macos/ use them, and on Linux those are never
+# imported (each module picks them only when sys.platform is "darwin").
 depends=(
   'python'
   'pyside6'
