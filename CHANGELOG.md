@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.0.0
-The first release, for Linux and (as an unofficial preview) macOS. Changes
+The first release, for Linux and macOS. Changes
 since the last development version (1.4.3):
 
 - **A click no longer ticks**: in both file lists a plain click only moves
@@ -63,9 +63,8 @@ since the last development version (1.4.3):
 - Logging out (or `kill`) while "Quit anyway?" is on screen now answers it
   with Quit, so running transfers are paused before the app closes.
 
-**macOS (preview)**: the first Mac version, an unofficial app for Apple
-Silicon (macOS 14 or newer), not signed by Apple; see the guide's macOS
-section for how to open it.
+**macOS**: the first Mac version, for Apple Silicon (macOS 14 or newer).
+It isn't signed by Apple; the guide's macOS section says how to open it.
 - Passwords in the macOS Keychain, and macOS notifications.
 - Drives: exFAT and FAT drives work as on Linux (prepared on the Mac's own
   disk, then moved; waiting while unplugged). A drive formatted for Windows

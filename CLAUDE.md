@@ -3,8 +3,8 @@
 FTPtus is a native PySide6 (Qt 6) desktop client for SFTP, FTPS and FTP that
 downloads at full line speed by running lftp with many parallel segments, and
 uploads. Two panes like FileZilla: "This computer" beside the server.
-Linux (CachyOS/Arch, KDE Plasma, Wayland) is the primary platform; a macOS
-version is out as an unofficial preview app for Apple Silicon. docs/guide.md explains every feature and how transfers are run
+Linux (CachyOS/Arch, KDE Plasma, Wayland) is the primary platform; the
+macOS version (Apple Silicon, ad-hoc signed) is released alongside it. docs/guide.md explains every feature and how transfers are run
 (README.md is only the short landing page);
 DESIGN.md is the UI spec.
 
@@ -37,7 +37,7 @@ Where things stand (2026-12-06), for picking up on another machine:
   (`git clone https://github.com/mytus1/ftptus`), then do the new-machine
   steps below. Never push from an old clone; the pre-push hook would refuse
   its old commits anyway.
-- **The macOS preview** runs on a real Mac (an M1), ad-hoc signed:
+- **The macOS version** runs on a real Mac (an M1), ad-hoc signed:
   `packaging/macos/build.py` builds it. Read `docs/macos-port.md` before
   changing anything for macOS, continue from its progress log, and add an
   entry at the end of every session.
@@ -144,7 +144,8 @@ Development versions went up to 1.4.3; the first release was **1.0.0**
    --notes-file <notes>` (with the `mytus1` gh account active). Build the
    zip with `python3 packaging/macos/build.py` (better on the Mac, which
    signs the whole bundle). The notes: install lines for both, then that
-   CHANGELOG section.
+   CHANGELOG section. Update the file names in README.md's and the guide's
+   Install sections (GitHub writes the package's `1:` as `1.`).
 
 ## Checks
 ```bash
@@ -175,4 +176,4 @@ themselves when those aren't available. The commit hooks
 - `packaging/arch/`: PKGBUILD and `build.sh`; `docs/macos-port.md`: the port plan
 - `ftptus/macos/`: the macOS stand-ins (Keychain, notifications, lftp reaper, mounts,
   bundled Breeze icons from `tools/macos_icons.py`), picked at import by the Linux modules
-- `packaging/macos/build.py`: builds a draft FTPtus.app (arm64) on Linux; see the port plan
+- `packaging/macos/build.py`: builds FTPtus.app and its zip (arm64), on the Mac or on Linux; see the port plan

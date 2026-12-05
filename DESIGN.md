@@ -586,7 +586,7 @@ or in Settings.
   switches back to queue order (dragging while sorted is refused with a
   hint). The column titles' menu has "Queue order".
 
-## macOS differences (preview; these add to everything above)
+## macOS differences (these add to everything above)
 
 The Mac version (`docs/macos-port.md`) keeps this spec: same layout, words,
 states and contracts. These are the only places it looks or behaves

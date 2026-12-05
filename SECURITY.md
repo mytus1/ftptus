@@ -29,7 +29,7 @@ in detail. In short:
   in the desktop's password store: KWallet or another Secret Service keyring, through
   `secret-tool` (from `libsecret`), with the password on its standard input.
   Without `libsecret` and a running keyring, nothing is saved and you're
-  asked each time you connect. The macOS preview uses the Keychain. The
+  asked each time you connect. On macOS, the Keychain is used. The
   settings file never holds a password.
 - **Servers are not trusted.** File and folder names from a server can be
   anything a filesystem allows, so names with control characters, Unicode

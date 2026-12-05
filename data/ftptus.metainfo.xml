@@ -42,7 +42,7 @@
   <releases>
     <release version="1.0.0" date="2026-12-06">
       <description>
-        <p>The first release, for Linux and (as an unofficial preview) macOS: browse an SFTP, FTPS or FTP server beside this computer, download at full line speed over many connections at once, and upload.</p>
+        <p>The first release, for Linux and macOS: browse an SFTP, FTPS or FTP server beside this computer, download at full line speed over many connections at once, and upload.</p>
       </description>
     </release>
   </releases>

@@ -9,8 +9,8 @@ the left and the server on the right, with the list of transfers below. Tick
 files and folders on one side and press **Download** or **Upload**. Each
 transfer is run by **lftp**, a long-standing transfer program. It fetches
 each download in several parts at once (16 by default), so a download from
-a distant server isn't held to the speed of one connection. A Mac version is
-out as an unofficial preview (see [macOS (preview)](#macos-preview)).
+a distant server isn't held to the speed of one connection. It runs on
+Linux and on Apple Silicon Macs (see [macOS](#macos)).
 
 **Contents:** [Install](#install) ·
 [First run](#first-run) ·
@@ -25,14 +25,25 @@ out as an unofficial preview (see [macOS (preview)](#macos-preview)).
 [Where things live](#where-things-live) ·
 [Command line](#command-line) ·
 [Tests](#tests) ·
-[macOS (preview)](#macos-preview) ·
+[macOS](#macos) ·
 [Not in this version](#not-in-this-version) ·
 [Licence](#licence)
 
 ## Install
 
-On **Arch Linux or CachyOS**, build the package from a copy of this
-repository and install it:
+**Arch Linux or CachyOS:** download the package from the
+[Releases page](https://github.com/mytus1/ftptus/releases/latest)
+(`ftptus-1.1.0.0-1-any.pkg.tar.zst` for 1.0.0; GitHub writes the `1:` of
+`ftptus-1:1.0.0-1` as `1.`) and install it:
+
+```bash
+sudo pacman -U ~/Downloads/ftptus-1.1.0.0-1-any.pkg.tar.zst
+```
+
+**macOS:** see [macOS](#macos).
+
+**Building it yourself.** On Arch or CachyOS, build the package from a copy
+of this repository and install it:
 
 ```bash
 sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel namcap
@@ -49,9 +60,7 @@ package with namcap if that is installed, and installs it with `pacman -U`.
 Without `--install` it only leaves
 `ftptus-1:<version>-1-any.pkg.tar.zst` in `packaging/arch/`, which installs on
 any up-to-date Arch or CachyOS machine. It uses `git` to pack the commit and
-`updpkgsums` (from `pacman-contrib`) to fill in the checksum. Each release
-on the [Releases page](https://github.com/mytus1/ftptus/releases) carries
-that package ready-made: `sudo pacman -U` and the file's name installs it.
+`updpkgsums` (from `pacman-contrib`) to fill in the checksum.
 
 The package puts **FTPtus** in the app launcher and `ftptus` on the `PATH`.
 Everything it needs comes from the official repositories: `pyside6`,
@@ -64,7 +73,8 @@ Everything it needs comes from the official repositories: `pyside6`,
 | `libnotify` | Desktop notifications when a transfer finishes or fails |
 | `rclone` | Setup fills in the details of an SFTP or FTP remote you already have in rclone |
 
-**Updating.** Run `git pull` in the repository, then `./build.sh --install`
+**Updating.** Install the new release's package the same way. If you built
+it yourself, run `git pull` in the repository, then `./build.sh --install`
 again.
 
 **After a Python update** that changes the minor version (3.14 to 3.15, say),
@@ -436,7 +446,7 @@ written. Free space is checked in both places before anything starts.
   freeze the window.
 - **On a Mac**, a download to a share (SMB, NFS, AFP, WebDAV) goes through
   the preparation folder, because lftp's many parallel writes are very slow
-  over macOS's SMB client. See [macOS (preview)](#macos-preview).
+  over macOS's SMB client. See [macOS](#macos).
 
 ### Capitals in names
 
@@ -904,7 +914,7 @@ progress copies to `$FTPTUS_HOME/cache`, and the instance socket to
 `$FTPTUS_HOME` itself. Unlike changing `XDG_CONFIG_HOME`, it leaves KDE's
 theme settings visible, so the app still looks the way it normally does.
 
-On a Mac the places differ; see [macOS (preview)](#macos-preview).
+On a Mac the places differ; see [macOS](#macos).
 
 ## Command line
 
@@ -971,17 +981,16 @@ only in capitals, skip on a disk that can't store them.
 Before publishing, `python3 tools/privacy_check.py --history` checks every
 commit for personal details (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
-## macOS (preview)
+## macOS
 
-An unofficial Mac version, for **Apple Silicon** Macs with **macOS 14** or
-newer. It isn't from the App Store, and it isn't signed or checked by Apple.
-Apart from what this section says, it works as the rest of this guide
-describes.
+FTPtus runs on **Apple Silicon** Macs with **macOS 14** or newer. It isn't
+from the App Store, and it isn't signed or checked by Apple. Apart from
+what this section says, it works as the rest of this guide describes.
 
 **Install.**
 
 1. Download `FTPtus-<version>-macOS-arm64.zip` from the
-   [Releases page](https://github.com/mytus1/ftptus/releases) and
+   [Releases page](https://github.com/mytus1/ftptus/releases/latest) and
    double-click it. Move **FTPtus** to **Applications**.
 2. Open it. The first time, macOS refuses; go to **System Settings ›
    Privacy & Security**, click **Open Anyway**, and open it again.
@@ -1066,7 +1075,7 @@ folder and progress copies). `FTPTUS_HOME` works as on Linux. To see why the
 app doesn't start, run
 `/Applications/FTPtus.app/Contents/MacOS/FTPtus --verbose` in Terminal.
 
-Still being tested: real external drives (exFAT and FAT work on disk
+Not tried on a Mac yet: real external drives (exFAT and FAT work on disk
 images; a USB stick and an NTFS drive haven't been tried yet), a real
 logout, and macOS's question whether FTPtus may reach devices on your
 local network (answer Allow, or a server on your own network can't be

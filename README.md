@@ -11,11 +11,12 @@ Your computer and the server side by side: tick what you want, and big
 downloads come over many connections at once.
 
 ![Linux: KDE · Qt 6](https://img.shields.io/badge/Linux-KDE%20·%20Qt%206-1f78ad?style=flat-square)
-![macOS: preview](https://img.shields.io/badge/macOS-preview-59636e?style=flat-square)
+![macOS: Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-1f78ad?style=flat-square)
+![Latest release](https://img.shields.io/github/v/release/mytus1/ftptus?style=flat-square&label=release&color=4cb8ee)
 ![SFTP · FTPS · FTP](https://img.shields.io/badge/SFTP%20·%20FTPS%20·%20FTP-4cb8ee?style=flat-square)
 ![Licence: MIT](https://img.shields.io/badge/licence-MIT-59636e?style=flat-square)
 
-[Install](#install) · [Guide](docs/guide.md) · [How fast is it?](#how-fast-is-it) · [What's new](CHANGELOG.md)
+[Download](https://github.com/mytus1/ftptus/releases/latest) · [Install](#install) · [Guide](docs/guide.md) · [How fast is it?](#how-fast-is-it) · [What's new](CHANGELOG.md)
 
 </div>
 
@@ -123,7 +124,7 @@ transfers wait for it. A read-only drive is refused before anything starts.
 
 ### 🔐 Careful with your keys
 With SFTP, your SSH key is tried first. A password is kept in your
-keyring only if you tick **Remember on this computer**, and it never goes
+keyring (the Keychain on a Mac) only if you tick **Remember on this computer**, and it never goes
 on a command line.
 
 </td>
@@ -224,26 +225,28 @@ problem, see [SECURITY.md](SECURITY.md).
 
 ## Install
 
-On **Arch Linux** or **CachyOS**, build the package from this repository:
+Download **FTPtus 1.0.0** for Linux or macOS from the
+[Releases page](https://github.com/mytus1/ftptus/releases/latest).
+
+**Arch Linux or CachyOS:** download `ftptus-1.1.0.0-1-any.pkg.tar.zst`, then
+install it (here from your Downloads folder):
 
 ```bash
-sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel pyside6 python-asyncssh python-cryptography lftp openssh qt6-svg
+sudo pacman -U ~/Downloads/ftptus-1.1.0.0-1-any.pkg.tar.zst
 ```
 
-```bash
-git clone https://github.com/mytus1/ftptus && cd ftptus/packaging/arch && ./build.sh --install
-```
+Open **FTPtus** from your app launcher. Everything it needs comes from the
+official repositories. The [guide](docs/guide.md#install) lists the
+optional extras (keyring, notifications) and how to build the package
+yourself from this repository.
 
-Or download the ready package, `ftptus-1:<version>-1-any.pkg.tar.zst`, from
-the [Releases page](https://github.com/mytus1/ftptus/releases) and install
-it with `sudo pacman -U` and the file's name. Then open **FTPtus** from your
-app launcher. Everything it needs comes from the official repositories. See the [guide](docs/guide.md#install) for the
-optional extras (keyring, notifications).
+**macOS** (Apple Silicon, macOS 14 or newer): download
+`FTPtus-1.0.0-macOS-arm64.zip`, double-click it and move **FTPtus** to
+Applications. It isn't from the App Store or signed by Apple, so macOS
+refuses it the first time: go to **System Settings › Privacy & Security**
+and click **Open Anyway**. The guide's [macOS section](docs/guide.md#macos)
+has the details.
 
-**macOS (preview):** an unofficial app for Apple Silicon Macs (macOS 14 or
-newer), `FTPtus-<version>-macOS-arm64.zip` on the
-[Releases page](https://github.com/mytus1/ftptus/releases). It isn't signed
-by Apple: see [macOS (preview)](docs/guide.md#macos-preview) for how to open it.
 **Windows:** not planned.
 
 ## What it doesn't do (yet)
