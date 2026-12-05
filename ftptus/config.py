@@ -63,12 +63,16 @@ DEFAULT_REMOTE_ROOT = ""
 STAGING_FSTYPES = frozenset({"ntfs3", "ntfs", "ntfs-3g", "fuseblk", "exfat", "vfat", "msdos",
                              "ufsd_ntfs", "tuxera_ntfs"})
 
-# lftp tuning applied per job, so the app does not depend on ~/.lftprc.  The
+# lftp tuning applied per job, so the app does not depend on any rc file
+# (lftp is started with --norc, but still reads /etc/lftp.conf).  The
 # ssh command lftp runs (sftp:connect-program) is set per job by
 # lftp.build_script, because it depends on how the session signed in.
 LFTP_SET_LINES = (
     "set sftp:max-packets-in-flight 64",
     "set net:connection-limit 0",
+    # No speed limit, per connection or in total, whatever /etc/lftp.conf says.
+    "set net:limit-rate 0",
+    "set net:limit-total-rate 0",
     "set file:use-fallocate false",
     # Save segmented-download progress every second (lftp's default is 10 s),
     # so Pause, Quit or a crash loses at most a second of transfer on resume.

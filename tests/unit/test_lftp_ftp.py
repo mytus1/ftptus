@@ -20,12 +20,16 @@ TRICKY_PASSWORD = 's3cr,et"x\\y'   # a comma, a double quote and a backslash
 ABC_FINGERPRINT = "A9:99:3E:36:47:06:81:6A:BA:3E:25:71:78:50:C2:6C:9C:D0:D8:9D"
 
 # What build_script produces for SFTP (docs/guide.md, "How a transfer is run"); any
-# change to it must be deliberate.  Changed once since FTP arrived: the ssh
+# change to it must be deliberate.  Changed twice since FTP arrived: the ssh
 # keep-alive and connect timeout, and SFTP's own timeout and reconnect lines
-# (lftp's defaults waited minutes on a dead connection and retried for days).
+# (lftp's defaults waited minutes on a dead connection and retried for days);
+# then no speed limit, whatever /etc/lftp.conf says (lftp reads it even with
+# --norc).
 SFTP_GOLDEN = (
     "set sftp:max-packets-in-flight 64\n"
     "set net:connection-limit 0\n"
+    "set net:limit-rate 0\n"
+    "set net:limit-total-rate 0\n"
     "set file:use-fallocate false\n"
     "set pget:save-status 1s\n"
     "set xfer:clobber on\n"
@@ -224,8 +228,8 @@ class FtpSettingsTest(unittest.TestCase):
                             segments=4))
 
     def test_verbose_adds_debug_3(self):
-        self.assertIn("debug 3", lines(verbose=True))
-        self.assertNotIn("debug 3", lines())
+        self.assertIn(f"debug {lftp.DEBUG_LEVEL}", lines(verbose=True))
+        self.assertNotIn(f"debug {lftp.DEBUG_LEVEL}", lines())
 
     def test_every_line_is_a_single_command(self):
         for protocol in FTP_KINDS:

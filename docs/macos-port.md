@@ -305,6 +305,37 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-06, the four code issues (Linux, not port work):** all four
+  fixed, each with tests. (1) Verbose logging: lftp's debug output did reach
+  the log (stderr), but `debug 3` shows almost nothing; it is `debug 8` now
+  (every FTP command and reply; SFTP requests appear only at 9, two lines
+  per 32 KiB). From level 5 lftp writes the FTP password in clear (it hides
+  it only for `--env-password`), so a verbose job's output goes through
+  `logfilter.RedactingPipe`; SFTP's prompt is "Password:XXXX" from lftp
+  itself. `test_verbose_log_live` proves no password in the log for FTP,
+  both FTPS kinds and SFTP with a password. (2) The 1.8 s: a job waited for
+  the next 1 s tick to start, and its end was seen at the tick after lftp
+  exited. Now `JobManager._soon` ticks at once when a job is queued, and
+  `jobs.watch_exit` (a thread in `os.waitid(..., WNOWAIT)`, which leaves the
+  reaping to Popen) ticks when lftp ends; both only while the poll timer runs.
+  64 MiB at 2 MiB/s per connection over 16: 2.2 s, as plain lftp. On the Mac,
+  check `os.waitid` with WNOWAIT works there (if not, the poll still
+  notices, as before). (3) lftp runs with `--norc` (the user agreed): no
+  `~/.lftprc`, `~/.lftp/rc` or `$XDG_CONFIG_HOME/lftp/rc`; lftp 4.9.3 always
+  reads `/etc/lftp.conf`, so every script also sets `net:limit-rate 0` and
+  `net:limit-total-rate 0`. (4) The preview harness always makes its own
+  sandbox and `smoke_gui.py` no longer deletes `FTPTUS_HOME`.
+  Benchmark re-run on Linux (README and guide updated): capped 32.2 / 8.2 /
+  4.1 / 2.1 s for 1 / 4 / 8 / 16 connections; uncapped 512 MiB 0.35 s
+  (tmpfs). Found, not fixed: uncapped against pyftpdlib, about one run in
+  eight stalls 30 s at the very end (a connection's QUIT meets a late "150"
+  after ABOR, and lftp waits for its timeout). It happens on the code
+  before these changes too; the benchmark keeps the middle run, so the
+  numbers aren't affected.
+  Also flaky before these changes: `test_sftp_live` `test_sizes` (deny
+  mode) and `test_a_big_folder` time out after 15 s with no events, about
+  one run in three on this machine, alone or in the suite.
+
 - **2026-12-06, new repository history; docs rewritten (Mac):** GitHub was
   recreated with one fresh commit, and a clone of it passes every unit test.
   The README, guide, SECURITY.md and CONTRIBUTING.md were rewritten and

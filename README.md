@@ -40,17 +40,17 @@ installed, you don't type commands or tune settings.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/race-dark.svg">
-  <img src="docs/images/race-light.svg" width="100%" alt="Measured: the same 64 MiB file took 33.9 seconds over 1 connection, 9.9 over 4, 5.9 over 8 and 3.9 over 16, with a test server allowing each connection 2 MiB/s">
+  <img src="docs/images/race-light.svg" width="100%" alt="Measured: the same 64 MiB file took 32.2 seconds over 1 connection, 8.2 over 4, 4.1 over 8 and 2.1 over 16, with a test server allowing each connection 2 MiB/s">
 </picture>
 
-Measured on one Mac over plain FTP, against a test server that lets each
+Measured on one Linux PC over plain FTP, against a test server that lets each
 connection send only 2 MiB/s. That limit is made up. It shows what splitting
 does when each connection is held back, not the speed you'll get.
 
 > [!NOTE]
 > **When it won't help.** If one connection already fills your line,
 > splitting gains nothing: with no limit per connection, a 512 MiB file took
-> 2.11 s over one connection and 2.12 s over 16. Some servers allow only a
+> 0.35 s over one connection and 0.35 s over 16. Some servers allow only a
 > few connections each; for those, lower **Connections per file** in
 > Settings. FTPtus can't make your internet faster. It stops one slow
 > connection from holding you back.

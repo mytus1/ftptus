@@ -1,8 +1,8 @@
 {
   "what": "FTPtus's JobManager and lftp downloading one file from a pyftpdlib FTP server on 127.0.0.1; seconds from adding the transfer to Done; every byte checked",
-  "measured": "2026-12-05",
+  "measured": "2026-12-06",
   "runs": 5,
-  "machine": "Darwin arm64",
+  "machine": "Linux x86_64",
   "lftp": "Version 4.9.3",
   "capped": {
     "file_mib": 64,
@@ -10,51 +10,51 @@
     "results": [
       {
         "segments": 1,
-        "seconds": 33.89,
+        "seconds": 32.23,
         "runs": [
-          34.26,
-          33.85,
-          33.89,
-          33.85,
-          33.89
+          32.15,
+          32.11,
+          32.26,
+          32.23,
+          32.28
         ],
-        "mib_per_s": 1.9
+        "mib_per_s": 2.0
       },
       {
         "segments": 4,
-        "seconds": 9.86,
+        "seconds": 8.17,
         "runs": [
-          9.85,
-          9.86,
-          9.87,
-          9.85,
-          9.88
+          8.18,
+          8.16,
+          8.17,
+          8.19,
+          8.17
         ],
-        "mib_per_s": 6.5
+        "mib_per_s": 7.8
       },
       {
         "segments": 8,
-        "seconds": 5.89,
+        "seconds": 4.14,
         "runs": [
-          5.91,
-          5.84,
-          5.89,
-          5.88,
-          5.89
+          4.14,
+          4.14,
+          4.14,
+          4.16,
+          4.06
         ],
-        "mib_per_s": 10.9
+        "mib_per_s": 15.5
       },
       {
         "segments": 16,
-        "seconds": 3.89,
+        "seconds": 2.1,
         "runs": [
-          3.89,
-          5.89,
-          3.89,
-          3.89,
-          3.86
+          2.1,
+          2.1,
+          2.09,
+          2.1,
+          2.1
         ],
-        "mib_per_s": 16.4
+        "mib_per_s": 30.5
       }
     ]
   },
@@ -64,51 +64,51 @@
     "results": [
       {
         "segments": 1,
-        "seconds": 2.11,
+        "seconds": 0.35,
         "runs": [
-          1.92,
-          2.01,
-          2.11,
-          2.12,
-          2.12
+          0.47,
+          0.35,
+          0.35,
+          0.38,
+          0.27
         ],
-        "mib_per_s": 242.8
+        "mib_per_s": 1482.7
       },
       {
         "segments": 4,
-        "seconds": 2.12,
+        "seconds": 0.35,
         "runs": [
-          2.13,
-          2.12,
-          2.12,
-          2.1,
-          2.12
+          0.26,
+          0.35,
+          0.37,
+          0.38,
+          0.27
         ],
-        "mib_per_s": 241.7
+        "mib_per_s": 1483.6
       },
       {
         "segments": 8,
-        "seconds": 2.12,
+        "seconds": 0.32,
         "runs": [
-          2.13,
-          2.12,
-          2.12,
-          2.12,
-          2.13
+          0.31,
+          0.34,
+          0.32,
+          0.26,
+          30.3
         ],
-        "mib_per_s": 241.0
+        "mib_per_s": 1576.3
       },
       {
         "segments": 16,
-        "seconds": 2.12,
+        "seconds": 0.35,
         "runs": [
-          2.12,
-          2.12,
-          2.12,
-          2.11,
-          2.1
+          0.3,
+          0.34,
+          0.37,
+          30.29,
+          0.35
         ],
-        "mib_per_s": 241.5
+        "mib_per_s": 1483.0
       }
     ]
   }

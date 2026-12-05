@@ -149,11 +149,18 @@ def launch_argv() -> list[str]:
     Under setpriv, lftp gets SIGTERM when the thread that started it ends
     (Python's main thread, so: when the app exits or is killed).  Without
     setpriv, plain lftp.
+
+    --norc: lftp skips the person's own rc files (~/.lftprc, ~/.lftp/rc,
+    $XDG_CONFIG_HOME/lftp/rc, $LFTP_HOME/rc), so a speed limit or anything
+    else there can't change a job.  lftp still reads the system file,
+    /etc/lftp.conf, whatever it is told (4.9.3 has no switch for it), so
+    the settings that matter are set in every script as well
+    (config.LFTP_SET_LINES).  --norc must be lftp's first argument.
     """
     if LFTP is None:
         raise FileNotFoundError("lftp is not installed")
     prefix = [SETPRIV, "--pdeathsig", "TERM"] if SETPRIV else []
-    return [*prefix, LFTP]
+    return [*prefix, LFTP, "--norc"]
 
 
 # lftp never outliving the app on macOS, where there is no setpriv: each lftp
@@ -196,7 +203,8 @@ _SCHEMES = {"sftp": "sftp", "ftps": "ftp", "ftps-implicit": "ftps", "ftp": "ftp"
 _NOT_FOR_FTP = ("set sftp:",)
 
 # Settings every FTP-kind job carries, whether or not it is encrypted.  Each
-# one is set explicitly so ~/.lftprc (or /etc/lftp.conf) can't change it.
+# one is set explicitly so /etc/lftp.conf can't change it (lftp is started
+# with --norc, so the person's own rc files aren't read at all).
 FTP_COMMON_LINES = (
     # Passive mode: the client opens every data connection, which is what
     # works through NAT and home routers.  lftp otherwise switches to active
@@ -365,13 +373,21 @@ def _check_connection(protocol: str, host: str, user: str, port, password: str |
 
 _URL_HOST = re.compile(r"[A-Za-z0-9.:%_\[\]-]+")
 
+# Verbose logging's lftp debug level.  8 shows every FTP command sent
+# ("--->") and reply ("<---") and lftp's notes on connections and errors;
+# 3 showed only a few replies.  9 adds a line for every SFTP data packet
+# (two for each 32 KiB), far too much for a large download.  At 5 and above
+# lftp writes the FTP password in clear, so a verbose job's output reaches
+# its log through logfilter.RedactingPipe.
+DEBUG_LEVEL = 8
+
 
 def _preamble(*, protocol: str, host: str, user: str, port: int, password: str | None,
               cert_der: bytes | None, verbose: bool, tuning: tuple[str, ...] = ()) -> list[str]:
     """Everything a job's script says before its transfer command: the
     per-job settings, the protocol's settings (the ssh command for SFTP; TLS,
     passive mode and retries for the FTP kinds), `tuning` (lines only this
-    kind of job needs), `debug 3` when asked for, and the `open` line.
+    kind of job needs), `debug DEBUG_LEVEL` when asked for, and the `open` line.
 
     Downloads and uploads share it, so both connect in exactly the same way.
     The values must already have passed _check_connection.
@@ -385,7 +401,7 @@ def _preamble(*, protocol: str, host: str, user: str, port: int, password: str |
         lines.extend(_protocol_lines(protocol, cert_der))
     lines.extend(tuning)
     if verbose:
-        lines.append("debug 3")
+        lines.append(f"debug {DEBUG_LEVEL}")
 
     # lftp splits -u at the first comma; the username has none.  With key
     # auth the password is deliberately *empty*: given a user but no password,

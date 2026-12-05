@@ -254,6 +254,21 @@ class PlainFtpLiveTest(_LiveBase):
         self.download_file_and_folder(server)
         self.assertIn(("USER", USER), server.commands)
 
+    def test_the_persons_lftprc_is_not_read(self):
+        # lftp is started with --norc: neither a speed limit nor anything
+        # else in ~/.lftprc reaches a job.  (1 kB/s would take far longer
+        # than LFTP_TIMEOUT for this file.)
+        rc = self.home / ".lftprc"
+        rc.write_text("echo FROM-LFTPRC\nset net:limit-rate 1000\n"
+                      "set net:limit-total-rate 1000\n")
+        self.addCleanup(rc.unlink)
+        server = self.start_server()
+        code, out, _ = self.run_lftp(self.script(
+            server, remote="/big file.bin", name="big file.bin", is_dir=False))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FROM-LFTPRC", out)
+        self.assertEqual(_md5(self.dest / "big file.bin"), _md5(self.root / "big file.bin"))
+
     def test_names_that_are_not_ascii_download_whatever_the_apps_locale(self):
         # Under LC_ALL=C (or no locale at all on Linux) lftp asked the server
         # for "Caf'e.txt" instead of "Café.txt" (lftp.utf8_locale_fix).

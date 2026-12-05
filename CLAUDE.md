@@ -10,33 +10,16 @@ DESIGN.md is the UI spec.
 
 ## Current work
 Where things stand (2026-12-06), for picking up on another machine:
-- **Next up: four code issues** found while the docs were fact-checked
-  (2026-12-06; details in the newest entry of the progress log in
-  `docs/macos-port.md`). For each: reproduce, fix with a unit test, and
-  update `docs/guide.md` (and `CONTRIBUTING.md` for 4) where it describes
-  the behaviour.
-  1. **Verbose logging may miss lftp's debug output.** With
-     `Settings.verbose_logging = True`, a headless FTP download through
-     `JobManager` (against `tests/unit/test_lftp_ftp_live._Server`) logged
-     36 lines and no `--->` protocol lines, though `ftptus/lftp.py` adds
-     `debug 3`. Find where lftp sends it (stderr, a tty, `debug -o`), get it
-     into the job log, and prove no password ever appears there (FTP, FTPS,
-     SFTP).
-  2. **About 1.8 s of overhead per transfer.** Plain `lftp pget -n 16` of
-     64 MiB from pyftpdlib capped at 2 MiB/s per connection takes ~2.1 s;
-     the same through `JobManager` takes ~3.9 s (`tools/readme_benchmark.py`
-     measures it). Profile from `JobManager._start` to Done and remove
-     avoidable waits without weakening any check; then re-run the benchmark
-     and `tools/readme_graphic.py`.
-  3. **lftp still reads `~/.lftprc` and `/etc/lftp.conf`** (started without
-     `--norc`, `ftptus/lftp.py` ~146-156), so a `net:limit-rate` there slows
-     FTPtus. Ask the user before changing it: `--norc` would make the app
-     ignore them (check lftp 4.9.3 has it and nothing relies on rc files).
-  4. **`tests/smoke_gui.py` deletes `FTPTUS_HOME`** when it ends (~line 338),
-     and the previews use it as their sandbox (`tests/previews/_harness.py`
-     ~40): a portable copy set there would be lost. Make the tests always
-     use their own temporary folder, then drop the warning from
-     `CONTRIBUTING.md` and the guide's Tests section.
+- **Done 2026-12-06 (Linux): the four code issues** from the docs review
+  (see the newest progress-log entry in `docs/macos-port.md`): detailed
+  logs at lftp `debug 8` with the password filtered out
+  (`ftptus/logfilter.py`), transfers start and finish without waiting for
+  the poll (`JobManager._soon`, `jobs.watch_exit`), lftp started with
+  `--norc` (the user agreed) plus no speed limit in every script, and the
+  tests' sandbox is always their own. Known and not from this: on Python
+  3.14, `test_macos.DispatchTest.test_macos_picks_the_macos_modules` fails on
+  Linux (faking `sys.platform = "darwin"` makes `ctypes.util` look for a
+  macOS symbol).
 - **Waiting on the user:** turn on "Private vulnerability reporting" for the
   repository (`gh api -X PUT repos/mytus1/ftptus/private-vulnerability-reporting`),
   or SECURITY.md's report link doesn't work. On Linux, re-run
@@ -172,7 +155,8 @@ themselves when those aren't available. The commit hooks
 
 ## Where things are
 - `ftptus/sftp.py`, `ftptus/ftp.py`: browsing connections (same interface), `ftptus/certs.py`: FTPS certificate trust
-- `ftptus/lftp.py`: lftp scripts and how lftp is started; `ftptus/jobs.py`: the download queue
+- `ftptus/lftp.py`: lftp scripts and how lftp is started; `ftptus/jobs.py`: the download queue;
+  `ftptus/logfilter.py`: a verbose job's lftp output, password removed, on its way to the log
 - `ftptus/fsinfo.py`, `ftptus/places.py`: drives, filesystem types, staging for NTFS/exFAT/FAT
 - `ftptus/progress.py`: bytes done, connection counts; `ftptus/paths.py`: the app's own folders
 - `ftptus/credentials.py`, `ftptus/notify.py`, `ftptus/hostkey.py`: keyring, notifications, SSH host keys

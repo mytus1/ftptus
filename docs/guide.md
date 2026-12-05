@@ -467,7 +467,7 @@ after you save them.
 | **Advanced:** Connections per file | 16 | 1 to 64 | Downloads only: how many parts of each file are fetched at once |
 | **Advanced:** Files at once inside a folder | 2 | 1 to 16 | How many of a folder's files go side by side, downloading or uploading |
 | **Advanced:** Preparation folder for Windows-formatted drives | `~/.cache/ftptus/staging` | a disk, or **Browse…** | Where downloads for NTFS, exFAT and FAT drives are prepared; warns if you pick a Windows-formatted disk or one held in memory |
-| **Advanced:** Detailed logs for troubleshooting | Off | on, off | Writes much more into each transfer's technical log (lftp's `debug 3`) |
+| **Advanced:** Detailed logs for troubleshooting | Off | on, off | Writes much more into each transfer's technical log (lftp's `debug 8`): every FTP command and reply, and ssh's messages for SFTP; the password is always hidden |
 
 **Restore defaults** puts these options back to how they started; press
 **Save** to keep them. The server details stay as they are.
@@ -531,14 +531,14 @@ over 16 connections at once (`pget -n 16`; for a folder, `mirror
 --use-pget-n=16`), so those limits apply to each part, not to the whole
 file.
 
-- **When one connection is the limit**, 16 parts finish about 9 times
-  sooner (a 64 MiB file, each connection held to 2 MiB/s: 3.9 s instead of
-  34 s). This was measured with FTPtus's own transfer code and lftp against
+- **When one connection is the limit**, 16 parts finish about 15 times
+  sooner (a 64 MiB file, each connection held to 2 MiB/s: 2.1 s instead of
+  32 s). This was measured with FTPtus's own transfer code and lftp against
   a local test server; the [README's chart](../README.md#how-fast-is-it)
   shows every step from 1 to 16 parts.
 - **When one connection already fills your line** (a server close by, or
   both ends on the same computer), parts gain nothing: without the cap, a
-  512 MiB file took about 2.1 s with 1 part and with 16. You can lower
+  512 MiB file took about 0.35 s with 1 part and with 16. You can lower
   **Connections per file** in Settings (it applies to every server).
 - **Small files get fewer parts.** lftp's smallest part is 1 MiB, so a file
   under 16 MiB is fetched in fewer than 16 parts, and a very small one on a
@@ -595,16 +595,19 @@ of folders. If that can't run, the app measures over SFTP.
 
 Each download and each upload is one lftp process. Its commands are written
 to lftp's standard input, never to a file and never on a command line, so a
-password can't be read from `ps` or left on disk. The app sets everything it
-relies on itself, so your `~/.lftprc` can't change those settings (lftp
-still reads it, so anything else there, a speed limit for example, still
-applies). For a
+password can't be read from `ps` or left on disk. lftp is started with
+`--norc`, so your own lftp settings (`~/.lftprc`, `~/.config/lftp/rc`) are
+not read, and the app sets everything it relies on itself, speed limits
+included, so the system-wide `/etc/lftp.conf` (which lftp always reads)
+can't change those either. For a
 folder download over SFTP the commands look like this (with a password, `-u`
 carries it, and `BatchMode` is left off so ssh can be given it):
 
 ```
 set sftp:max-packets-in-flight 64
 set net:connection-limit 0
+set net:limit-rate 0
+set net:limit-total-rate 0
 set file:use-fallocate false
 set pget:save-status 1s
 set xfer:clobber on
@@ -626,7 +629,14 @@ quit
 ```
 
 A single file uses `pget -c -n 16 "<file>" -o "<local folder>/<name>"`. With
-**Detailed logs** on, `debug 3` comes before `open`.
+**Detailed logs** on, `debug 8` comes before `open`. At that level lftp
+writes every FTP and FTPS command it sends (`--->`) and every reply
+(`<---`), plus its notes on connections. For SFTP it adds ssh's messages and
+lftp's errors; lftp logs single SFTP requests only at level 9, which writes
+two lines for every 32 KiB and would swamp the log. lftp writes the FTP
+password in clear at this level, so a detailed log's lines pass through the
+app on their way to the file, and the password is replaced with `XXXX`
+(`---> PASS XXXX`) before anything is written.
 
 Notes on the choices:
 
@@ -825,7 +835,8 @@ and uploads ask before replacing anything on the server.
   settings file never holds a password.
 * lftp's scripts are never written to disk. lftp's transfer log and command
   history are switched off, and the app's own logs never contain the
-  password.
+  password, not even with **Detailed logs** on (lftp's own output is
+  filtered before it is written).
 
 **The connection.**
 
@@ -939,9 +950,9 @@ for f in tests/previews/*.py; do python3 "$f"; done
 `tests/smoke_gui.py` checks the main journeys in your real desktop session
 (offline; one window opens briefly).
 
-Unset `FTPTUS_HOME` before running the previews or `tests/smoke_gui.py`
-(`unset FTPTUS_HOME`). If it's set, they use that folder as their sandbox,
-and `tests/smoke_gui.py` deletes it when it finishes.
+The tests always put the app's own files in a temporary folder of their
+own and delete only that folder at the end, so a `FTPTUS_HOME` you have set
+for a portable copy is left alone.
 
 The same tests run on a Mac too. Tests of Linux's own interfaces (`/proc`,
 the mount table, `secret-tool`, `notify-send`, the desktop trash, Linux

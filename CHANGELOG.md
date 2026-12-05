@@ -1,6 +1,20 @@
 # Changelog
 
 ## Unreleased
+- **Transfers start and finish without waiting**: a transfer starts the
+  moment it is added, and shows as done the moment lftp ends, instead of at
+  the next once-a-second check. That took about 1.8 s off every transfer
+  (a 64 MiB test download: 2.2 s instead of 3.9 s).
+- **Detailed logs show the conversation with the server**: with **Detailed
+  logs for troubleshooting** on, a transfer's log now holds every FTP and
+  FTPS command and reply (lftp's `debug 8`; `debug 3` showed almost
+  nothing). The password is replaced with `XXXX` before anything is written.
+- **Your own lftp settings no longer apply**: lftp is started with
+  `--norc`, so a speed limit or anything else in `~/.lftprc` can't slow
+  FTPtus down, and every transfer turns off lftp's speed limits, so
+  `/etc/lftp.conf` can't either.
+- The tests always use a temporary folder of their own, even when
+  `FTPTUS_HOME` is set (`tests/smoke_gui.py` used to delete that folder).
 - **A new README and guide**: the speed chart is now measured with FTPtus's
   own transfer engine (`tools/readme_benchmark.py`), including the case where
   splitting doesn't help, and the guide is reorganised and brought up to date.

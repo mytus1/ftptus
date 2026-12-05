@@ -243,6 +243,12 @@ class TuningTest(unittest.TestCase):
                 with self.subTest(line=line):
                     self.assertIn(line, script.splitlines())
 
+    def test_no_speed_limit_from_any_rc_file(self):
+        for script in (folder_script(), file_script()):
+            for line in ("set net:limit-rate 0", "set net:limit-total-rate 0"):
+                with self.subTest(line=line):
+                    self.assertIn(line, script.splitlines())
+
     def test_lftp_keeps_no_history_or_transfer_log_of_its_own(self):
         for line in ("set log:enabled/xfer no", "set cmd:save-cwd-history no",
                      "set cmd:save-rl-history no"):
@@ -260,10 +266,10 @@ class TuningTest(unittest.TestCase):
         self.assertIn("set pget:save-status 1s", folder_script().splitlines())
 
     def test_verbose_adds_debug_3(self):
-        self.assertIn("debug 3", folder_script(verbose=True).splitlines())
+        self.assertIn(f"debug {lftp.DEBUG_LEVEL}", folder_script(verbose=True).splitlines())
 
     def test_quiet_by_default(self):
-        self.assertNotIn("debug 3", folder_script())
+        self.assertNotIn(f"debug {lftp.DEBUG_LEVEL}", folder_script())
 
     def test_script_ends_with_quit(self):
         self.assertEqual(file_script().splitlines()[-1], "quit")
@@ -335,16 +341,24 @@ class LaunchTest(unittest.TestCase):
         with mock.patch.object(lftp, "LFTP", "/usr/bin/lftp"), \
                 mock.patch.object(lftp, "SETPRIV", "/usr/bin/setpriv"):
             self.assertEqual(lftp.launch_argv(),
-                             ["/usr/bin/setpriv", "--pdeathsig", "TERM", "/usr/bin/lftp"])
+                             ["/usr/bin/setpriv", "--pdeathsig", "TERM", "/usr/bin/lftp", "--norc"])
 
     def test_plain_lftp_without_setpriv(self):
         with mock.patch.object(lftp, "LFTP", "/usr/bin/lftp"), \
                 mock.patch.object(lftp, "SETPRIV", None):
-            self.assertEqual(lftp.launch_argv(), ["/usr/bin/lftp"])
+            self.assertEqual(lftp.launch_argv(), ["/usr/bin/lftp", "--norc"])
 
     def test_no_script_file_argument_so_nothing_is_read_from_disk(self):
         with mock.patch.object(lftp, "LFTP", "/usr/bin/lftp"):
             self.assertNotIn("-f", lftp.launch_argv())
+
+    def test_norc_comes_straight_after_lftp(self):
+        for setpriv in ("/usr/bin/setpriv", None):
+            with self.subTest(setpriv=setpriv), \
+                    mock.patch.object(lftp, "LFTP", "/usr/bin/lftp"), \
+                    mock.patch.object(lftp, "SETPRIV", setpriv):
+                argv = lftp.launch_argv()
+                self.assertEqual(argv[argv.index("/usr/bin/lftp") + 1], "--norc")
 
     def test_missing_lftp_is_an_error(self):
         with mock.patch.object(lftp, "LFTP", None), self.assertRaises(FileNotFoundError):
@@ -559,7 +573,7 @@ class UploadScriptTest(unittest.TestCase):
         self.assertNotIn(lftp.UPLOAD_STARTED_MARK, lftp.build_upload_script(**args))
 
     def test_verbose_adds_debug_3(self):
-        self.assertIn("debug 3", upload(verbose=True).splitlines())
+        self.assertIn(f"debug {lftp.DEBUG_LEVEL}", upload(verbose=True).splitlines())
 
 
 class UploadedSizeTest(unittest.TestCase):

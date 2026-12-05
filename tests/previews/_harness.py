@@ -37,12 +37,12 @@ ORIGINAL_ENV = {var: os.environ.get(var) for var in (
 
 # The sandbox: the app's own files (FTPTUS_HOME) and, so no real
 # desktop settings or caches are read or written, Qt's XDG folders too.
-if os.environ.get("FTPTUS_HOME"):
-    SANDBOX = Path(os.environ["FTPTUS_HOME"])
-else:
-    SANDBOX = Path(tempfile.mkdtemp(prefix="ftptus-preview-"))
-    os.environ["FTPTUS_HOME"] = str(SANDBOX)
-    atexit.register(shutil.rmtree, SANDBOX, ignore_errors=True)
+# Always a fresh temporary folder of our own, even when the caller has
+# FTPTUS_HOME set: that may be a portable copy's real files, and the sandbox
+# is deleted when the run ends.
+SANDBOX = Path(tempfile.mkdtemp(prefix="ftptus-preview-"))
+os.environ["FTPTUS_HOME"] = str(SANDBOX)
+atexit.register(shutil.rmtree, SANDBOX, ignore_errors=True)
 for _var, _sub in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"),
                    ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")):
     os.environ[_var] = str(SANDBOX / "xdg" / _sub)

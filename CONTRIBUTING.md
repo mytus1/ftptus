@@ -30,10 +30,9 @@ python3 tools/privacy_check.py --history               # no personal details in 
 ```
 
 None of them connects to a server outside your computer or touches your own
-settings or files: the app's own files go to a temporary folder. Unset
-`FTPTUS_HOME` first, though: the previews and `tests/smoke_gui.py` use it as
-their sandbox when it is set, and `smoke_gui.py` deletes that folder when it
-ends. Some checks do more than run quietly:
+settings or files: the app's own files go to a temporary folder of their
+own, even when `FTPTUS_HOME` is set, and only that folder is deleted at the
+end. Some checks do more than run quietly:
 
 - `tests/smoke_gui.py` opens a real window on your desktop for a moment; on
   Linux it needs a Wayland session.

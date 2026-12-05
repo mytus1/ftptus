@@ -334,7 +334,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    code = main()
-    import shutil
-    shutil.rmtree(os.environ["FTPTUS_HOME"], ignore_errors=True)
-    sys.exit(code)
+    # The harness deletes its own sandbox when the run ends; never delete
+    # FTPTUS_HOME here, which may have been the caller's folder.
+    sys.exit(main())

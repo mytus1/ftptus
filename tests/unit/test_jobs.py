@@ -948,6 +948,9 @@ class StartTestCase(unittest.TestCase):
         self.settings = Settings(host="sftp.example.com", user="user", port=2222,
                                  staging_dir=str(tmp / "staging"))
         self.manager = JobManager(self.settings)
+        # Ticked by hand (_start_due, _poll_running): no timer, and so no
+        # tick of its own when a job is queued or lftp ends (JobManager._soon).
+        self.manager._timer.stop()
         self.addCleanup(self.stop_manager)
         self.manager.set_password(self.PASSWORD)
 
@@ -983,7 +986,7 @@ class StartDownloadTest(StartTestCase):
 
     def test_lftp_runs_under_setpriv_and_never_gets_the_password_on_its_command_line(self):
         argv = self.popen.call_args.args[0]
-        self.assertEqual(argv, ["/usr/bin/setpriv", "--pdeathsig", "TERM", "/usr/bin/lftp"])
+        self.assertEqual(argv, ["/usr/bin/setpriv", "--pdeathsig", "TERM", "/usr/bin/lftp", "--norc"])
         for arg in argv:
             self.assertNotIn("hunter2", arg)
 
@@ -3290,3 +3293,84 @@ class UploadTakenAwayTest(UploadTestCase):
             self.lftp_says(self.job, lftp.UPLOAD_STARTED_MARK, lftp.UPLOAD_SENT_MARK,
                            "du: Access failed: Permission denied (/up/Film [2024].mkv)", code=1)
         self.assertIs(self.job.phase, Phase.FAILED)
+
+
+# ---- no waiting for the next tick ------------------------------------------------
+class PromptTickTest(unittest.TestCase):
+    """A transfer that can start starts at once, and one whose lftp has
+    ended is noticed at once, not at the next POLL_MS tick."""
+
+    def setUp(self):
+        tmp = temp_dir(self)
+        self.enterContext(mock.patch.object(jobs, "QUEUE_FILE", tmp / "queue.json"))
+        self.enterContext(mock.patch.object(jobs, "needs_staging", return_value=False))
+        self.manager = JobManager(Settings())
+        self.addCleanup(self.manager.shutdown)
+        self.dest = str(tmp / "dest")
+
+    def test_adding_a_job_ticks_on_the_next_event_loop_turn(self):
+        with mock.patch.object(self.manager, "_start_due") as start_due:
+            self.manager.add("Film", "/data/Film.mkv", False, self.dest)
+            start_due.assert_not_called()           # nothing happens inside add()
+            APP.processEvents()
+            start_due.assert_called_once()
+
+    def test_resuming_a_job_ticks_on_the_next_event_loop_turn(self):
+        with mock.patch.object(self.manager, "_start_due") as start_due:
+            job = self.manager.add("Film", "/data/Film.mkv", False, self.dest)
+            APP.processEvents()
+            job.phase = Phase.PAUSED
+            start_due.reset_mock()
+            self.manager.enqueue_again(job.id)
+            APP.processEvents()
+            start_due.assert_called_once()
+
+    def test_no_extra_tick_when_the_regular_poll_is_stopped(self):
+        self.manager._timer.stop()                  # tests that tick by hand; shutdown
+        with mock.patch.object(self.manager, "_start_due") as start_due:
+            self.manager.add("Film", "/data/Film.mkv", False, self.dest)
+            APP.processEvents()
+            start_due.assert_not_called()
+
+    def test_lftp_ending_ticks_at_once(self):
+        with mock.patch.object(self.manager, "_tick") as tick:
+            self.manager._lftp_exited.emit()        # as a watch_exit thread does
+            deadline = time.monotonic() + 2
+            while not tick.called and time.monotonic() < deadline:
+                APP.processEvents()
+                time.sleep(0.01)
+            tick.assert_called_once()
+
+
+class WatchExitTest(unittest.TestCase):
+    def test_notifies_once_the_child_ends_and_leaves_it_to_be_reaped(self):
+        import subprocess
+        import sys
+        ended = threading.Event()
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+        jobs.watch_exit(proc.pid, ended.set)
+        self.assertFalse(ended.is_set())
+        self.assertTrue(ended.wait(10))
+        self.assertEqual(proc.wait(5), 0)           # the exit status is still Popen's
+
+    def test_says_nothing_about_a_child_already_reaped(self):
+        import subprocess
+        import sys
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        called = threading.Event()
+        jobs.watch_exit(proc.pid, called.set)
+        self.assertFalse(called.wait(0.5))
+
+    def test_a_gone_manager_is_not_an_error(self):
+        import subprocess
+        import sys
+        done = threading.Event()
+
+        def gone():
+            done.set()
+            raise RuntimeError("Internal C++ object already deleted.")
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        jobs.watch_exit(proc.pid, gone)
+        self.assertTrue(done.wait(10))
+        proc.wait(5)

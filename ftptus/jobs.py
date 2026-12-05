@@ -34,6 +34,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import uuid
@@ -50,6 +51,7 @@ from .config import PROTOCOLS, STAGING_FSTYPES, Settings
 from .fsinfo import (
     HEADROOM, free_bytes, fstype, mount_point, needs_staging, read_only, same_filesystem,
 )
+from .logfilter import RedactingPipe
 from .naming import Clash, find_clashes, fold_key, free_name
 from .paths import (
     LEGACY_LOG_DIR,
@@ -1795,6 +1797,35 @@ def _log_contains(job: Job, needle: bytes, chunk: int = 1024 * 1024) -> bool:
         return False
 
 
+def watch_exit(pid: int, notify: Callable[[], None]) -> None:
+    """Call `notify` (from another thread) once child `pid` has ended,
+    without reaping it: os.waitid with WNOWAIT only looks, so Popen.poll()
+    still collects the exit status as before.  If the child is reaped first
+    (Pause, Cancel), waitid fails and nothing is called; the regular poll
+    covers anything this misses.  Where waitid or WNOWAIT is missing, it
+    does nothing and the poll alone notices."""
+    waitid = getattr(os, "waitid", None)
+    flags = getattr(os, "WEXITED", None), getattr(os, "WNOWAIT", None)
+    if waitid is None or None in flags:
+        return
+
+    def wait() -> None:
+        while True:
+            try:
+                waitid(os.P_PID, pid, flags[0] | flags[1])
+            except InterruptedError:
+                continue
+            except (OSError, TypeError, ValueError):   # already reaped (ECHILD), unsupported
+                return
+            break
+        try:
+            notify()
+        except RuntimeError:         # the manager has gone meanwhile
+            pass
+
+    threading.Thread(target=wait, name=f"lftp-exit-{pid}", daemon=True).start()
+
+
 def _sweep_legacy_scripts(folder: Path) -> None:
     """Older versions wrote each job's lftp script, password included, to a
     file here.  Delete any that were left behind."""
@@ -1866,6 +1897,7 @@ class JobManager(QObject):
     order_changed = Signal()
     schedule_changed = Signal()
     schedule_reached = Signal(int)          # how many transfers were waiting for it
+    _lftp_exited = Signal()                 # from a watch_exit thread (queued)
 
     def __init__(self, settings: Settings, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -1876,6 +1908,7 @@ class JobManager(QObject):
         self.now = time.time
         self._password: str | None = None
         self._procs: dict[str, subprocess.Popen] = {}
+        self._pipes: dict[str, RedactingPipe] = {}     # verbose jobs' output (logfilter)
         self._logs: dict[str, object] = {}
         self._meters: dict[str, RateMeter] = {}
         self._movers: dict[str, MoveWorker] = {}
@@ -1919,6 +1952,16 @@ class JobManager(QObject):
         self._timer.setInterval(POLL_MS)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+        # A tick as soon as there is something to do, not at the next one:
+        # a transfer that can start does so at once (not up to POLL_MS
+        # later), and one whose lftp has ended is seen to be done at once
+        # (watch_exit).  Together they took about 1.8 s off every transfer.
+        self._soon_timer = QTimer(self)
+        self._soon_timer.setSingleShot(True)
+        self._soon_timer.setInterval(0)
+        self._soon_timer.timeout.connect(self._tick)
+        self._lftp_exited.connect(self._soon, Qt.ConnectionType.QueuedConnection)
 
     # ---- credentials --------------------------------------------------
     def set_password(self, password: str | None) -> None:
@@ -1989,6 +2032,7 @@ class JobManager(QObject):
             self._fail(job, UNSAFE_NAME)
             return job
         self._schedule_save()
+        self._soon()
         return job
 
     def add_upload(self, local_source: str, remote_path: str, is_dir: bool, *,
@@ -2075,6 +2119,7 @@ class JobManager(QObject):
             job.phase = Phase.QUEUED
         self.job_changed.emit(job.id)
         self._schedule_save()
+        self._soon()
 
     def remove(self, job_id: str) -> None:
         """Take a job off the list (stopping it first), deleting its log and
@@ -2180,6 +2225,7 @@ class JobManager(QObject):
                 job.phase = Phase.QUEUED
             self.job_changed.emit(job.id)
         self._schedule_save()
+        self._soon()
 
     def on_size_failed(self, remote_path: str, message: str) -> None:
         for job_id in self._pending_size.pop(remote_path, []):
@@ -2190,6 +2236,7 @@ class JobManager(QObject):
             if job.phase is Phase.SIZING:
                 job.phase = Phase.QUEUED
             self.job_changed.emit(job.id)
+        self._soon()
 
     # ---- control -------------------------------------------------------
     def enqueue_again(self, job_id: str) -> None:
@@ -2216,6 +2263,7 @@ class JobManager(QObject):
         job.staging_root = self.settings.staging_dir
         self.job_changed.emit(job.id)
         self._schedule_save()
+        self._soon()
 
     def pause(self, job_id: str) -> None:
         job = self.find(job_id)
@@ -2329,8 +2377,16 @@ class JobManager(QObject):
         return sum(1 for j in self.jobs if j.phase.is_active)
 
     def _tick(self) -> None:
+        self._soon_timer.stop()
         self._poll_running()
         self._start_due()
+
+    def _soon(self) -> None:
+        """Tick as soon as control returns to the event loop.  Only while the
+        regular poll runs (not once shutdown has stopped it, nor in tests
+        that tick by hand)."""
+        if self._timer.isActive():
+            self._soon_timer.start()
 
     def _start_due(self) -> None:
         limit = max(1, int(self.settings.concurrent_jobs))
@@ -2773,12 +2829,23 @@ class JobManager(QObject):
         except OSError:
             self._log_starts.pop(job.id, None)
 
+        # Verbose logging: lftp writes the FTP password in its debug output,
+        # so its output goes through a pipe that takes it out (logfilter).
+        pipe = None
+        if self.settings.verbose_logging:
+            try:
+                pipe = RedactingPipe(handle.fileno(), self._password_for(job))
+            except OSError as exc:
+                self._close_log(job.id)
+                self._fail(job, f"Could not start lftp: {exc}")
+                return None
+        out = handle if pipe is None else pipe.write_fd
         try:
             proc = subprocess.Popen(
                 lftp.launch_argv(),
                 env=lftp.launch_env(job.protocol, job.is_upload),
-                stdout=handle if stdout is None else stdout,
-                stderr=handle,
+                stdout=out if stdout is None else stdout,
+                stderr=out,
                 # The script (with the password) goes in through a pipe:
                 # never a file, never the command line.
                 stdin=subprocess.PIPE,
@@ -2787,10 +2854,16 @@ class JobManager(QObject):
                 start_new_session=True,
             )
         except OSError as exc:
+            if pipe is not None:
+                pipe.finish()
             self._close_log(job.id)
             self._fail(job, f"Could not start lftp: {exc}")
             return None
+        if pipe is not None:
+            pipe.close_write()
+            self._pipes[job.id] = pipe
         self._procs[job.id] = proc
+        watch_exit(proc.pid, self._lftp_exited.emit)
         lftp.process_started(proc.pid)
         try:
             proc.stdin.write(script_bytes)
@@ -3223,6 +3296,7 @@ class JobManager(QObject):
     def _on_mover_ended(self) -> None:
         """A mover's thread ended: if it was draining, its job may start again,
         and if its job was removed meanwhile, its staging folder goes now."""
+        self._soon()                        # a place in the queue may be free
         mover = self.sender()
         job_id = getattr(mover, "job_id", None)
         if job_id is None or self._draining.get(job_id) is not mover:
@@ -3269,7 +3343,7 @@ class JobManager(QObject):
         return " | ".join(tail)
 
     def _cap_log(self, job: Job) -> None:
-        """Keep a running job's log under LOG_MAX_BYTES (debug 3 writes a lot):
+        """Keep a running job's log under LOG_MAX_BYTES (verbose logging writes a lot):
         past it, only its last LOG_KEEP_BYTES stay.  lftp appends (O_APPEND),
         so it carries on at the new end.  An upload's mark that its target is
         its own is kept."""
@@ -3304,6 +3378,9 @@ class JobManager(QObject):
             self._log_starts[job.id] = 0
 
     def _close_log(self, job_id: str) -> None:
+        pipe = self._pipes.pop(job_id, None)
+        if pipe is not None:            # lftp has ended: let its last lines in
+            pipe.finish()
         handle = self._logs.pop(job_id, None)
         if handle is not None:
             try:
