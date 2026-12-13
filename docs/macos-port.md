@@ -307,6 +307,12 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-13, handover (Linux, no code changes):** CLAUDE.md now carries
+  what Claude had kept in this machine's memory (removing out-of-scope work
+  at once; release docs treating both platforms as released), so another
+  machine or account can resume from the repository alone. Still open: the
+  Mac's own run of the 1.0.0 zip, the Linux crash, vulnerability reporting
+  and the KDE screenshots (see CLAUDE.md).
 - **2026-12-06, 1.0.0 released (Linux):** tag `v1.0.0` at 245e6d4 (moved
   from 49b2534 the same hour: the user wanted macOS presented as released,
   not a preview, in the README, guide and metainfo, and both files rebuilt), with

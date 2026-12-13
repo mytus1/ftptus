@@ -9,7 +9,11 @@ macOS version (Apple Silicon, ad-hoc signed) is released alongside it. docs/guid
 DESIGN.md is the UI spec.
 
 ## Current work
-Where things stand (2026-12-06), for picking up on another machine:
+Where things stand (2026-12-13), for picking up on another machine or
+another Claude account. This file is the whole handover: Claude's memory
+files stay on the machine that wrote them, so anything learned belongs here.
+Nothing in the code has changed since the 1.0.0 docs (the last session's
+work was outside this repository); `main` and GitHub are the same.
 - **1.0.0 is released** (2026-12-06, tag `v1.0.0` at 245e6d4; first
   tagged at 49b2534, moved the same hour so the packages carry docs that
   call macOS released, not a preview):
@@ -28,8 +32,8 @@ Where things stand (2026-12-06), for picking up on another machine:
   sandbox), a plain click no longer ticks a row, and the 30 s wait at the
   end of some fast FTP downloads explained in `ftptus/lftp.py` and left as
   is. Details in the progress log of `docs/macos-port.md`.
-- **Waiting on the user:** turn on "Private vulnerability reporting" for the
-  repository (`gh api -X PUT repos/mytus1/ftptus/private-vulnerability-reporting`),
+- **Waiting on the user** (both still true on 2026-12-13): turn on
+  "Private vulnerability reporting" for the repository (`gh api -X PUT repos/mytus1/ftptus/private-vulnerability-reporting`),
   or SECURITY.md's report link doesn't work. On Linux, re-run
   `python3 tools/readme_screenshots.py` for the README's KDE look (the
   current images were drawn on the Mac) and commit them.
@@ -100,6 +104,17 @@ Where things stand (2026-12-06), for picking up on another machine:
   them, then merge, re-run every check and look at the results yourself.
 - Commit to the local repository (branch `main`) when a piece is done and its
   checks pass. The Linux package is built from the committed HEAD.
+- **When the user says some work doesn't belong here**, that is already the
+  go-ahead to remove it: keep what's useful somewhere else, then take the
+  rest out of this checkout at once (edits, new files, branches) and say in
+  one line what went. Don't leave it waiting on a cleanup question. Never
+  touch files you didn't create, such as an untracked file of the user's.
+- **Release docs treat every platform as released.** "For macOS and Linux"
+  means equal footing everywhere (README badge and Install, guide headings,
+  changelog), with no "preview" or "draft" wording; the facts stay (not
+  signed by Apple, what hasn't been tried). Before any tag, grep the docs
+  for preview/draft/unreleased and check the README's Install names against
+  the real assets: the package ships README.md and docs/guide.md inside it.
 
 ## Publishing
 - The project is public at <https://github.com/mytus1/ftptus>. Every commit
