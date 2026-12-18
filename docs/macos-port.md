@@ -307,6 +307,14 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-19 (Linux, not port work):** shares opened in Dolphin
+  (`ftptus/kiofuse.py`, KDE's kio-fuse over D-Bus) and a row per file
+  under a folder download in Transfers. On macOS an `smb://` address only
+  says to connect in Finder and use /Volumes (`kiofuse.MAC_ADVICE`), and
+  QtDBus is imported only on Linux; the folder rows are the same on both
+  (lftp's `find -l` there too: check its output parses on the Mac's
+  Homebrew lftp). Learned: `smbd -F` quits when its stdin closes, and
+  needs `--no-process-group` when started from a script.
 - **2026-12-13, handover (Linux, no code changes):** CLAUDE.md now carries
   what Claude had kept in this machine's memory (removing out-of-scope work
   at once; release docs treating both platforms as released), so another

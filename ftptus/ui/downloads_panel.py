@@ -81,9 +81,9 @@ from pathlib import Path
 from typing import Iterable
 
 from PySide6.QtCore import (
-    QAbstractTableModel, QByteArray, QDataStream, QEvent, QItemSelectionModel, QMimeDatabase,
-    QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, QSortFilterProxyModel, Qt, QTimer, QUrl,
-    Signal,
+    QAbstractItemModel, QByteArray, QDataStream, QEvent, QItemSelectionModel, QMimeDatabase,
+    QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSortFilterProxyModel, Qt,
+    QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
     QAccessible, QAccessibleEvent, QColor, QCursor, QDesktopServices, QFont, QFontMetrics,
@@ -97,7 +97,8 @@ from PySide6.QtWidgets import (
 from .. import APP_TITLE, places
 from ..humanize import friendly_eta, friendly_size, friendly_speed
 from ..jobs import (
-    Job, JobManager, Phase, is_scheduled_reason, moved_before, moved_order, start_words,
+    Job, JobManager, Phase, is_scheduled_reason, job_files, moved_before, moved_order,
+    start_words,
 )
 from ..messages import friendly_job_error
 from ..validation import has_control_chars, has_direction_override
@@ -1179,6 +1180,73 @@ def name_tip(job: Job) -> str:
     return shown_name(job.name)
 
 
+@dataclass(frozen=True)
+class FileRow:
+    """One file inside a folder download, as its row under the folder shows
+    it: a path inside the folder, its own status, bar and size."""
+    path: str                    # "Season 1/Episode 01.mkv", as listed on the server
+    status: str                  # "Downloading", "Waiting", "Done"…
+    tone: str = "muted"          # text | muted | success | warning | danger
+    bar: float = 0.0
+    bar_tone: str = "muted"
+    percent: str = ""
+    size: str = ""
+    status_key: float = 0.0
+    progress_key: float = -1.0
+    size_key: float = -1.0
+
+
+# Files in the order they'd be worked on, for sorting by Status.
+_FILE_RANK = {"Downloading": 0, "Waiting": 1, "Paused": 2, "Not finished": 3,
+              "Not downloaded": 4, "Downloaded": 5, "Done": 6}
+
+
+def file_row(job: Job, path: str, size: int) -> FileRow:
+    """The row for the file `path` (size bytes, -1 = not known) of the folder
+    download `job`: how far it got, from the last measurement of the folder
+    (Job.file_done, Job.file_busy)."""
+    phase = job.phase
+    name = shown_name(path)
+    total = size if size >= 0 else -1
+    done = job.file_done.get(path)
+    busy = path in job.file_busy
+    complete = done is not None and not busy and (total < 0 or done >= total)
+    if phase is Phase.DONE or phase is Phase.MOVING or complete:
+        words = "Done" if phase is not Phase.MOVING else "Downloaded"
+        return FileRow(name, words, "success", 1.0, "success", "100%",
+                       friendly_size(total) if total >= 0 else "",
+                       _FILE_RANK[words], 1.0, float(total))
+    started = done is not None
+    if phase is Phase.DOWNLOADING:
+        words, tone, bar_tone = ("Downloading", "text", "accent") if started else \
+            ("Waiting", "muted", "muted")
+    elif phase in PAUSED_LOOK:
+        words, tone, bar_tone = "Paused", "muted", "muted"
+    elif phase is Phase.FAILED:
+        words = "Not finished" if started else "Not downloaded"
+        tone, bar_tone = "muted", "danger"
+    else:
+        words, tone, bar_tone = "Waiting", "muted", "muted"
+    got = done or 0
+    frac = min(1.0, got / total) if total > 0 else 0.0
+    percent = percent_text(frac) if started and total > 0 else ""
+    if total >= 0:
+        size_text = amount(got, total) if started and got else friendly_size(total)
+    else:
+        size_text = f"{friendly_size(got)} so far" if got else ""
+    return FileRow(name, words, tone, frac, bar_tone, percent, size_text,
+                   float(_FILE_RANK[words]), frac if started else -1.0, float(total))
+
+
+def file_icon(path: str) -> QIcon:
+    """The file type's icon from its name (never its contents), cached by extension."""
+    name = path.rsplit("/", 1)[-1]
+    dot = name.rfind(".")
+    ext = name[dot + 1:].lower() if 0 < dot < len(name) - 1 else ""
+    return _cached_icon("." + ext, lambda: job_icon(
+        Job(name=name, remote_path="/" + (name or "x"), is_dir=False, destination="/")))
+
+
 # Icons by file type and by kind of place, looked up once per icon theme.
 _ICONS: dict[tuple[str, str], QIcon] = {}
 
@@ -1240,13 +1308,25 @@ def row_target_icon(target: Target) -> QIcon:
 
 
 # ---- the model -----------------------------------------------------------------
-class DownloadsModel(QAbstractTableModel):
+class DownloadsModel(QAbstractItemModel):
     """The transfers in queue order, one row each.  The panel works out each
     row's RowState (and where it goes, its Target) and hands them over; the
-    model only stores and serves them."""
+    model only stores and serves them.
+
+    A folder download's row has a row under it for each file in the folder
+    (jobs.job_files), worked out from the job when shown (file_row).  A
+    file's index carries its folder's key (internalId); a transfer's is 0."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._keys: dict[str, int] = {}          # job id -> the key its files' indexes carry
+        self._key_ids: dict[int, str] = {}
+        self._next_key = 1
+        self._files: dict[str, list] = {}        # job id -> the files shown under its row
+        self._file_keys: dict[str, list] = {}    # job id -> their Name sort keys (made once)
+        # Folders whose files are shown (the view tells the panel): only
+        # these are repainted on a progress tick.
+        self.expanded: set[str] = set()
         self._ids: list[str] = []
         self._rows: dict[str, int] = {}
         self._jobs: dict[str, Job] = {}
@@ -1264,6 +1344,12 @@ class DownloadsModel(QAbstractTableModel):
     # -- feeding -----------------------------------------------------------
     def _store(self, job: Job, state: RowState, target: Target) -> None:
         jid = job.id
+        if jid not in self._keys:
+            self._keys[jid] = key = self._next_key
+            self._key_ids[key] = jid
+            self._next_key += 1
+        self._files[jid] = job_files(job)
+        self._file_keys.pop(jid, None)
         self._jobs[jid] = job
         self._states[jid] = state
         self._targets[jid] = target
@@ -1284,6 +1370,10 @@ class DownloadsModel(QAbstractTableModel):
     def _forget(self, jid: str) -> None:
         for store in self._stores():
             store.pop(jid, None)
+        self._key_ids.pop(self._keys.pop(jid, 0), None)
+        self._files.pop(jid, None)
+        self._file_keys.pop(jid, None)
+        self.expanded.discard(jid)
         self.sweeping.discard(jid)
         self.status_version += 1
 
@@ -1297,6 +1387,9 @@ class DownloadsModel(QAbstractTableModel):
         self._ids, self._rows = [], {}
         for store in self._stores():
             store.clear()
+        for store in (self._keys, self._key_ids, self._files, self._file_keys):
+            store.clear()
+        self.expanded.clear()
         self.sweeping.clear()
         for job, state, target in rows:
             if job.id in self._rows:
@@ -1339,8 +1432,11 @@ class DownloadsModel(QAbstractTableModel):
         old_ids = self._ids
         held = self.persistentIndexList()
         self._ids, self._rows = list(job_ids), new_rows
+        # A file's index stays as it is: it names its folder by key, not row.
         self.changePersistentIndexList(
-            held, [self.index(new_rows[old_ids[i.row()]], i.column()) for i in held])
+            held, [self.createIndex(new_rows[old_ids[i.row()]], i.column(), 0)
+                   if not i.internalId() else self.createIndex(i.row(), i.column(), i.internalId())
+                   for i in held])
         self.layoutChanged.emit()
         return True
 
@@ -1350,6 +1446,7 @@ class DownloadsModel(QAbstractTableModel):
         row = self._rows.get(job_id, -1)
         if row < 0:
             return False
+        self.sync_files(job_id)
         job = self._jobs.get(job_id)
         renamed = False
         if job is not None and job.local_name != self._local_names.get(job_id):
@@ -1371,6 +1468,75 @@ class DownloadsModel(QAbstractTableModel):
             self.sweeping.discard(job_id)
         self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
         return True
+
+    def sync_files(self, job_id: str) -> None:
+        """The folder's files as its job has them now: rows added under it as
+        its listing grows (or taken away for a shorter new one), and the
+        shown ones repainted (they follow the download at every tick)."""
+        row = self._rows.get(job_id, -1)
+        job = self._jobs.get(job_id)
+        if row < 0 or job is None:
+            return
+        files, old = job_files(job), self._files.get(job_id, [])
+        parent = self.createIndex(row, 0, 0)
+        if files is not old:
+            self._file_keys.pop(job_id, None)
+        if len(files) > len(old):
+            self.beginInsertRows(parent, len(old), len(files) - 1)
+            self._files[job_id] = files
+            self.endInsertRows()
+        elif len(files) < len(old):
+            self.beginRemoveRows(parent, len(files), len(old) - 1)
+            self._files[job_id] = files
+            self.endRemoveRows()
+        else:
+            self._files[job_id] = files
+        if files and job_id in self.expanded:
+            key = self._keys[job_id]
+            self.dataChanged.emit(self.createIndex(0, 0, key),
+                                  self.createIndex(len(files) - 1, len(COLUMNS) - 1, key))
+
+    def files(self, job_id: str) -> list:
+        """The (path, size) of each file shown under a folder's row."""
+        return list(self._files.get(job_id, ()))
+
+    def file_at(self, index: QModelIndex) -> tuple[Job, FileRow] | None:
+        """(the folder's job, the file's row) for a file's index (of this
+        model), or None for a transfer's own row."""
+        key = index.internalId() if index.isValid() else 0
+        jid = self._key_ids.get(key) if key else None
+        job = self._jobs.get(jid) if jid else None
+        files = self._files.get(jid, ()) if jid else ()
+        if job is None or not 0 <= index.row() < len(files):
+            return None
+        path, size = files[index.row()]
+        return job, file_row(job, path, size)
+
+    def _file_name_key(self, jid: str, row: int) -> str:
+        keys = self._file_keys.get(jid)
+        if keys is None:
+            keys = self._file_keys[jid] = [natural_key(path) for path, _ in self._files[jid]]
+        return keys[row]
+
+    def _file_data(self, index: QModelIndex, role: int):
+        found = self.file_at(index)
+        if found is None:
+            return None
+        job, fr = found
+        col = index.column()
+        if role == SORT_ROLE:
+            if col == COL_NAME:
+                return self._file_name_key(job.id, index.row())
+            return {COL_STATUS: fr.status_key, COL_PROGRESS: fr.progress_key,
+                    COL_SIZE: fr.size_key}.get(col, 0.0)
+        if role in (_DISPLAY, _ACCESSIBLE_TEXT):
+            return {COL_NAME: fr.path, COL_STATUS: fr.status, COL_PROGRESS: fr.percent,
+                    COL_SIZE: fr.size}.get(col, "")
+        if role == _TOOLTIP and col in (COL_NAME, COL_STATUS):
+            return plain_tooltip(f"{fr.path}\n{fr.status}" + (f" · {fr.size}" if fr.size else ""))
+        if role == _ALIGNMENT and col in _RIGHT_ALIGNED:
+            return _RIGHT
+        return None
 
     # -- lookups -------------------------------------------------------------
     def ids(self) -> list[str]:
@@ -1460,11 +1626,33 @@ class DownloadsModel(QAbstractTableModel):
         return plain_tooltip(card.line + (f"\n{card.advice}" if card.advice else ""))
 
     # -- Qt model API ------------------------------------------------------------
+    def index(self, row, column, parent=QModelIndex()):
+        if row < 0 or not 0 <= column < len(COLUMNS):
+            return QModelIndex()
+        if not parent.isValid():
+            return self.createIndex(row, column, 0) if row < len(self._ids) else QModelIndex()
+        jid = "" if parent.internalId() else self.id_at(parent.row())
+        if not jid or row >= len(self._files.get(jid, ())):
+            return QModelIndex()
+        return self.createIndex(row, column, self._keys[jid])
+
+    def parent(self, *args):
+        if not args:                                   # QObject.parent()
+            return QObject.parent(self)
+        index = args[0]
+        key = index.internalId() if index.isValid() else 0
+        row = self._rows.get(self._key_ids.get(key, ""), -1) if key else -1
+        return self.createIndex(row, 0, 0) if row >= 0 else QModelIndex()
+
     def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802
-        return 0 if parent.isValid() else len(self._ids)
+        if not parent.isValid():
+            return len(self._ids)
+        if parent.internalId():
+            return 0
+        return len(self._files.get(self.id_at(parent.row()), ()))
 
     def columnCount(self, parent=QModelIndex()) -> int:  # noqa: N802
-        return 0 if parent.isValid() else len(COLUMNS)
+        return len(COLUMNS)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):  # noqa: N802
         if orientation != Qt.Horizontal or not 0 <= section < len(COLUMNS):
@@ -1479,11 +1667,19 @@ class DownloadsModel(QAbstractTableModel):
         return None
 
     _FLAGS = Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemNeverHasChildren
+    _FOLDER_FLAGS = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+    # A file in a folder: shown, never selected or acted on, and skipped by
+    # the keyboard (not enabled), so every action stays with the transfers.
+    _FILE_FLAGS = Qt.ItemNeverHasChildren
 
     def flags(self, index):
-        return self._FLAGS
+        if index.internalId():
+            return self._FILE_FLAGS
+        return self._FOLDER_FLAGS if self._files.get(self.id_at(index.row())) else self._FLAGS
 
     def data(self, index, role=_DISPLAY):
+        if index.internalId():
+            return self._file_data(index, role)
         # Called a great deal while sorting: plain int roles, the sort key first.
         row = index.row()
         ids = self._ids
@@ -1756,6 +1952,9 @@ class _QueueDelegate(QStyledItemDelegate):
         view = self._view
         found = view.row_at(index)
         if found is None:
+            in_folder = view.file_at(index)
+            if in_folder is not None:
+                self._paint_file(painter, option, index, *in_folder)
             return
         model, jid = found
         st = model.state(jid)
@@ -1811,6 +2010,57 @@ class _QueueDelegate(QStyledItemDelegate):
                 pen("muted", COLUMNS[col].lower())
                 painter.drawText(inner, _TEXT_FLAGS | align,
                                  fm.elidedText(text, Qt.ElideRight, inner.width()))
+        painter.restore()
+
+    def _paint_file(self, painter: QPainter, option, index, job: Job, fr: FileRow) -> None:
+        """A file inside a folder download: its icon and path, its status in
+        its tone, its own bar and its size, on the list's plain surface."""
+        view = self._view
+        c = colors(view.palette())
+        fill = view.row_fill(False, False)
+        cell, fm, col = option.rect, option.fontMetrics, index.column()
+        reserve = view.button_room() if col == view.last_column() else 0
+        inner = cell.adjusted(_PAD, 0, -_PAD - reserve, 0)
+        log = view.paint_log
+
+        def pen(tone: str, part: str) -> None:
+            colour = ink(c, tone, fill)
+            if log is not None:
+                log.append((f"{job.id}/{fr.path}", part, QColor(colour), QColor(fill)))
+            painter.setPen(colour)
+
+        painter.save()
+        if col == COL_NAME:
+            box = QRect(inner.left(), cell.top() + (cell.height() - _ICON) // 2, _ICON, _ICON)
+            if inner.width() >= _ICON:
+                file_icon(fr.path).paint(painter, box)
+            text_rect = inner.adjusted(_ICON + _ICON_GAP, 0, 0, 0)
+            if text_rect.width() > 0:
+                pen("text", "name")
+                painter.drawText(text_rect, _TEXT_FLAGS | Qt.AlignLeft,
+                                 fm.elidedText(fr.path, Qt.ElideMiddle, text_rect.width()))
+        elif col == COL_STATUS and inner.width() > 0:
+            pen(fr.tone, "status")
+            painter.drawText(inner, _TEXT_FLAGS | Qt.AlignLeft,
+                             fm.elidedText(fr.status, Qt.ElideRight, inner.width()))
+        elif col == COL_PROGRESS:
+            text_w = fm.horizontalAdvance("100%")
+            bar_w = inner.width() - _BAR_GAP - text_w
+            if bar_w < 12:
+                bar_w, text_w = inner.width(), 0
+            if bar_w > 0:
+                top = inner.top() + (inner.height() - _BAR_H) / 2
+                painter.setRenderHint(QPainter.Antialiasing)
+                paint_bar(painter, QRectF(inner.left(), top, bar_w, _BAR_H), fr.bar,
+                          _bar_colour(c, fr.bar_tone), c.track)
+            if text_w and fr.percent:
+                pen("muted", "percent")
+                painter.drawText(QRect(inner.right() - text_w + 1, inner.top(), text_w,
+                                       inner.height()), _TEXT_FLAGS | Qt.AlignRight, fr.percent)
+        elif col == COL_SIZE and fr.size and inner.width() > 0:
+            pen("muted", "size")
+            painter.drawText(inner, _TEXT_FLAGS | Qt.AlignRight,
+                             fm.elidedText(fr.size, Qt.ElideRight, inner.width()))
         painter.restore()
 
     @staticmethod
@@ -1990,9 +2240,11 @@ class QueueView(QTreeView):
         self.setHeader(_QueueHeader(self))
         self.setModel(proxy)
         self.setItemDelegate(_QueueDelegate(self))
-        self.setRootIsDecorated(False)
-        self.setIndentation(0)
-        self.setItemsExpandable(False)
+        # A folder download's row opens (its arrow, or Right and Left) to
+        # show a row for each file in it.
+        self.setRootIsDecorated(True)
+        self.setIndentation(_ICON + XS)
+        self.setItemsExpandable(True)
         self.setExpandsOnDoubleClick(False)
         self.setUniformRowHeights(True)
         self.setAllColumnsShowFocus(True)
@@ -2013,7 +2265,8 @@ class QueueView(QTreeView):
         self.setAccessibleDescription(
             "One row per download or upload, in the order they start. Enter shows details, "
             "Space pauses or resumes, Delete takes it off the list, Control with Up, Down, "
-            "Home or End moves it in the queue, the Menu key shows what you can do.")
+            "Home or End moves it in the queue, the Menu key shows what you can do. Right "
+            "shows the files in a folder, Left hides them.")
         self._measure()
         header = self.header()
         header.setSectionResizeMode(QHeaderView.Interactive)
@@ -2230,8 +2483,23 @@ class QueueView(QTreeView):
         if not index.isValid():
             return None
         src = self._proxy.mapToSource(index) if index.model() is self._proxy else index
+        if src.internalId():                     # a file inside a folder
+            return None
         jid = self._source.id_at(src.row())
         return (self._source, jid) if jid else None
+
+    def file_at(self, index: QModelIndex) -> tuple[Job, FileRow] | None:
+        """(the folder's job, the file's row) for a view index of a file
+        inside a folder download, else None."""
+        if not index.isValid():
+            return None
+        src = self._proxy.mapToSource(index) if index.model() is self._proxy else index
+        return self._source.file_at(src)
+
+    @staticmethod
+    def _top_row(index: QModelIndex) -> int:
+        """The row of a transfer's own index; -1 for a file in a folder or none."""
+        return index.row() if index.isValid() and not index.parent().isValid() else -1
 
     def job_id_at(self, index: QModelIndex) -> str:
         found = self.row_at(index)
@@ -2245,7 +2513,8 @@ class QueueView(QTreeView):
 
     def selected_ids(self) -> list[str]:
         """The selected downloads, in the order shown."""
-        rows = sorted(i.row() for i in self.selectionModel().selectedRows())
+        rows = sorted(i.row() for i in self.selectionModel().selectedRows()
+                      if not i.parent().isValid())          # never a file in a folder
         out = []
         for row in rows:
             jid = self.job_id_at(self._proxy.index(row, 0))
@@ -2314,8 +2583,7 @@ class QueueView(QTreeView):
         return QRect(right - size + 1, top, size, size)
 
     def _button_row_at(self, pos: QPoint) -> int:
-        idx = self.indexAt(pos)
-        row = idx.row() if idx.isValid() else -1
+        row = self._top_row(self.indexAt(pos))
         if row >= 0 and self.shows_button(row) and self.button_rect(row).contains(pos):
             return row
         return -1
@@ -2324,6 +2592,10 @@ class QueueView(QTreeView):
         """The file list's row look: a rounded soft fill under the pointer,
         the accent tint when selected, a ring for the keyboard's row, and the
         row's action button at its end."""
+        if index.parent().isValid():             # a file in a folder: plain, no button
+            self._painting = None
+            super().drawRow(painter, option, index)
+            return
         row = index.row()
         c = colors(self.palette())
         ctx = self._row_context(row)
@@ -2336,7 +2608,7 @@ class QueueView(QTreeView):
             painter.setPen(Qt.NoPen)
             painter.setBrush(fill)
             painter.drawRoundedRect(r, RADIUS_SM, RADIUS_SM)
-        if self._ring and self.hasFocus() and self.currentIndex().row() == row:
+        if self._ring and self.hasFocus() and self._top_row(self.currentIndex()) == row:
             painter.setPen(QPen(c.focus, 2))
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(r.adjusted(1, 1, -1, -1), RADIUS_SM, RADIUS_SM)
@@ -2348,6 +2620,32 @@ class QueueView(QTreeView):
             self._painting = None
         if button:
             self._paint_button(painter, row, fill, c)
+
+    def drawBranches(self, painter: QPainter, rect: QRect, index) -> None:  # noqa: N802
+        """Only a folder download with files listed gets anything here: its
+        chevron (› shut, ⌄ open), in the list's muted ink on the row's fill;
+        the style's own branch drawing is never used."""
+        if index.parent().isValid() or not self.model().hasChildren(index):
+            return
+        ctx = self._painting
+        fill = ctx[1] if ctx is not None else self.row_fill(False, False)
+        colour = ink(colors(self.palette()), "muted", fill)
+        if self.paint_log is not None:
+            self.paint_log.append((self.job_id_at(index), "arrow", QColor(colour), QColor(fill)))
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        centre = QPointF(rect.right() - (_ICON + XS) / 2 + 2, rect.center().y() + 0.5)
+        pen = QPen(colour, 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        x, y, h = centre.x(), centre.y(), 3.5
+        if self.isExpanded(index):                  # ⌄
+            points = [QPointF(x - h, y - h / 2), QPointF(x, y + h / 2), QPointF(x + h, y - h / 2)]
+        else:                                       # ›
+            points = [QPointF(x - h / 2, y - h), QPointF(x + h / 2, y), QPointF(x - h / 2, y + h)]
+        painter.drawPolyline(points)
+        painter.restore()
 
     def _paint_button(self, p: QPainter, row: int, fill: QColor, c: Colors) -> None:
         rect = self.button_rect(row)
@@ -2396,8 +2694,7 @@ class QueueView(QTreeView):
         if self.is_dragging():
             self._set_hover(-1)             # the insertion line says it all
             return
-        idx = self.indexAt(pos)
-        self._set_hover(idx.row() if idx.isValid() else -1)
+        self._set_hover(self._top_row(self.indexAt(pos)))
         self._set_button_hover(self._button_row_at(pos))
 
     def _rows_moved(self, *_args) -> None:
@@ -2447,7 +2744,11 @@ class QueueView(QTreeView):
             return None
         if gap < rows:
             return self.visualRect(self._proxy.index(gap, 0)).top()
-        return self.visualRect(self._proxy.index(rows - 1, 0)).bottom() + 1
+        last = self._proxy.index(rows - 1, 0)
+        shown = self._proxy.rowCount(last) if self.isExpanded(last) else 0
+        if shown:                                 # below its files
+            last = self._proxy.index(shown - 1, 0, last)
+        return self.visualRect(last).bottom() + 1
 
     def _gap_at(self, y: int) -> int:
         """The gap between rows nearest the pointer at `y` (kept inside the
@@ -2461,6 +2762,8 @@ class QueueView(QTreeView):
         idx = self.indexAt(QPoint(0, y))
         if not idx.isValid():
             return rows
+        if idx.parent().isValid():               # among a folder's files: after the folder
+            return idx.parent().row() + 1
         rect = self.visualRect(idx)
         return idx.row() + (1 if 2 * (y - rect.top()) >= rect.height() else 0)
 
@@ -2579,16 +2882,17 @@ class QueueView(QTreeView):
             return
         if self.header().isSectionHidden(COL_PROGRESS):
             return
-        vp = self.viewport().rect()
-        first = self.indexAt(QPoint(0, 0))
-        if not first.isValid():
-            return
-        last = self.indexAt(QPoint(0, vp.height() - 1))
-        stop = last.row() if last.isValid() else self._proxy.rowCount() - 1
-        for row in range(first.row(), stop + 1):
-            idx = self._proxy.index(row, COL_PROGRESS)
-            if source.id_at(self._proxy.mapToSource(idx).row()) in sweeping:
-                self.viewport().update(self.visualRect(idx))
+        bottom = self.viewport().rect().height()
+        idx = self.indexAt(QPoint(0, 0))
+        while idx.isValid():                      # the rows on screen, files skipped
+            rect = self.visualRect(idx)
+            if rect.top() >= bottom:
+                break
+            if not idx.parent().isValid():
+                cell = idx.siblingAtColumn(COL_PROGRESS)
+                if source.id_at(self._proxy.mapToSource(cell).row()) in sweeping:
+                    self.viewport().update(self.visualRect(cell))
+            idx = self.indexBelow(idx)
 
     # -- mouse and keyboard --------------------------------------------------
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
@@ -2765,8 +3069,8 @@ class QueueView(QTreeView):
             self.cancel_drag()                  # a right-click while dragging: never mind
             return
         if event.reason() == event.Reason.Mouse:
-            if not self.indexAt(event.pos()).isValid():
-                return                            # empty space: nothing to act on
+            if self._top_row(self.indexAt(event.pos())) < 0:
+                return                            # empty space or a file: nothing to act on
             self.menu_requested.emit(event.globalPos())
             return
         if not self.selectionModel().hasSelection():
@@ -2878,6 +3182,8 @@ class DownloadsPanel(QWidget):
         self.view.drop_requested.connect(lambda ids, target: self.drop_transfers(ids, target or None))
         self.view.drag_refused.connect(self._drag_refused)
         self.view.header().customContextMenuRequested.connect(self._show_columns_menu)
+        self.view.expanded.connect(lambda idx: self._folder_shown(idx, True))
+        self.view.collapsed.connect(lambda idx: self._folder_shown(idx, False))
         self._empty = EmptyLine()
         empty_page = QWidget()
         ep = QVBoxLayout(empty_page)
@@ -3170,6 +3476,43 @@ class DownloadsPanel(QWidget):
         """Every column's text for a transfer, by column title."""
         self._settle()
         return {title: self.model.text(job_id, col) for col, title in enumerate(COLUMNS)}
+
+    def file_rows(self, job_id: str) -> list[dict[str, str]]:
+        """The rows of the files in a folder download, in the order shown,
+        each by column title (the columns a file fills: Name, Status,
+        Progress, Size)."""
+        parent = self.view.index_of(job_id)
+        out = []
+        for row in range(self.proxy.rowCount(parent)):
+            idx = self.proxy.index(row, 0, parent)
+            out.append({COLUMNS[col]: self.proxy.data(idx.siblingAtColumn(col)) or ""
+                        for col in (COL_NAME, COL_STATUS, COL_PROGRESS, COL_SIZE)})
+        return out
+
+    def show_files(self, job_id: str, shown: bool = True) -> bool:
+        """Open (or close) a folder download's row, as its arrow does.  False
+        if it has no files to show."""
+        idx = self.view.index_of(job_id)
+        if not idx.isValid() or not self.proxy.rowCount(idx):
+            return False
+        self.view.setExpanded(idx, shown)
+        return True
+
+    def files_shown(self, job_id: str) -> bool:
+        return self.view.isExpanded(self.view.index_of(job_id))
+
+    def _folder_shown(self, index: QModelIndex, shown: bool) -> None:
+        jid = self.view.job_id_at(index)
+        if not jid:
+            return
+        if not shown:
+            self.model.expanded.discard(jid)
+            return
+        self.model.expanded.add(jid)
+        # A folder that isn't running is measured now, file by file (a
+        # running one is at every check), then its rows show it.
+        self._manager.measure_files(jid)
+        self.model.sync_files(jid)
 
     def selected_ids(self) -> list[str]:
         return self.view.selected_ids()

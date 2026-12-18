@@ -331,6 +331,13 @@ class Job:
     move_total: int = 0
     move_done: int = 0
     waiting_reason: str = ""   # e.g. "Waiting for Media to be plugged in"
+    # A folder download's files (job_files) and how far each one got: bytes
+    # on disk by its path inside the folder, and the ones lftp is writing,
+    # as last measured (progress.scan_payload).
+    files: list | None = field(default=None, repr=False)
+    files_seen: tuple = field(default=(), repr=False)   # the listing file read (size, mtime)
+    file_done: dict = field(default_factory=dict, repr=False)
+    file_busy: set = field(default_factory=set, repr=False)
 
     def __post_init__(self) -> None:
         if not self.local_name:
@@ -368,6 +375,12 @@ class Job:
     def resume_dir(self) -> Path:
         """App-owned folder for copies of this job's lftp resume state."""
         return RESUME_DIR / self.id
+
+    @property
+    def contents_path(self) -> Path:
+        """A folder download's listing (lftp `find -l`), beside its log: what
+        the Transfers list shows inside the folder (job_files)."""
+        return LOG_DIR / f"{self.id}{CONTENTS_SUFFIX}"
 
     @property
     def percent(self) -> float | None:
@@ -934,6 +947,44 @@ NETWORK_FSTYPES = frozenset({
     "fuse.sshfs", "sshfs", "fuse.rclone", "fuse.s3fs", "fuse.davfs2", "davfs", "fuse.glusterfs",
     "fuse.kio-fuse",
 })
+
+
+CONTENTS_SUFFIX = ".contents"
+# The most files a folder's row lists (and the most of its listing read):
+# more than anyone scrolls through, and the list stays quick.
+MAX_FILE_ROWS = 20_000
+_CONTENTS_MAX_BYTES = 16 << 20
+
+
+def job_files(job: Job) -> list[tuple[str, int]]:
+    """The files of a folder download, as (path inside the folder, size or
+    -1), from its listing (Job.contents_path): read again only when that
+    file changed (lftp writes it as it lists), and only up to its last whole
+    line.  [] for a file or an upload, and until the folder has been listed.
+    Never follows a link, and reads at most MAX_FILE_ROWS of them."""
+    if not job.is_dir or job.is_upload:
+        return []
+    path = job.contents_path
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return job.files or []
+    if not stat.S_ISREG(st.st_mode):
+        return []
+    seen = (st.st_size, st.st_mtime_ns)
+    if job.files is not None and job.files_seen == seen:
+        return job.files
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(_CONTENTS_MAX_BYTES)
+    except OSError:
+        return job.files or []
+    data = data[:data.rfind(b"\n") + 1]
+    lines = data.decode("utf-8", "surrogateescape").splitlines()
+    job.files = lftp.parse_contents(lines, job.remote_path, MAX_FILE_ROWS)
+    job.files_seen = seen
+    return job.files
 
 
 def network_filesystem(path: str | os.PathLike) -> bool:
@@ -1503,16 +1554,17 @@ class BackgroundScan:
     answering can't hold up quitting.  `result` is (scan, read) once `done`,
     or None if it failed."""
 
-    def __init__(self, target: Path) -> None:
+    def __init__(self, target: Path, per_file: bool = False) -> None:
         import threading
         self.target = target
+        self.per_file = per_file
         self.result = None
         self._done = threading.Event()
         threading.Thread(target=self._run, name="ftptus-scan", daemon=True).start()
 
     def _run(self) -> None:
         try:
-            scan = scan_payload(self.target)
+            scan = scan_payload(self.target, self.per_file)
             self.result = (scan, read_resume_state(scan.status_files))
         except Exception:  # noqa: BLE001 - a measurement must never stop the app
             log.debug("measuring %s failed", self.target, exc_info=True)
@@ -2152,6 +2204,24 @@ class JobManager(QObject):
         self.job_removed.emit(job_id)
         self._schedule_save()
 
+    def measure_files(self, job_id: str) -> bool:
+        """Measure each file of a folder download that isn't running now (its
+        row was opened in the Transfers list): how far each got, as a running
+        one is measured at every check.  Not on a network share (that could
+        keep the window waiting), and not for one that is done.  True if the
+        figures changed."""
+        job = self.find(job_id)
+        if (job is None or not job.is_dir or job.is_upload or job.phase in (
+                Phase.DOWNLOADING, Phase.MOVING, Phase.DONE) or not job_files(job)):
+            return False
+        if job.id in self._slow_fs or network_filesystem(job.work_dir):
+            return False
+        scan = scan_payload(job.staged_payload, per_file=True)
+        if (scan.per_file, scan.busy) == (job.file_done, job.file_busy):
+            return False
+        job.file_done, job.file_busy = scan.per_file, scan.busy
+        return True
+
     def clear_finished(self) -> None:
         """Remove every finished job in one pass, with one save."""
         done = [j for j in self.jobs if j.phase is Phase.DONE]
@@ -2201,6 +2271,10 @@ class JobManager(QObject):
         self._folding.pop(job.id, None)
         self._close_log(job.id)
         self._delete_log(job)
+        try:
+            job.contents_path.unlink()
+        except OSError:
+            pass
         self._slow_fs.discard(job.id)
         if job.is_upload:
             self._forget_upload_run(job.id)
@@ -2741,9 +2815,20 @@ class JobManager(QObject):
         # refused key falls back to a password for this session only.  Never
         # another server's (_start_due only starts this server's jobs).
         password = self._password_for(job)
+        # A folder is listed (with sizes) on the download's own connection,
+        # for the Transfers list, unless it was just listed for its names.
+        listing = "" if not job.is_dir or job.id in self._clashes else str(job.contents_path)
+        if listing:
+            try:
+                ensure_dirs()
+                LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+            except OSError:
+                listing = ""
         try:
-            script = lftp.build_script(**self._script_args(job, password), clashes=clashes)
-            shown = lftp.script_for_log(**self._script_args(job, password), clashes=clashes)
+            script = lftp.build_script(**self._script_args(job, password), clashes=clashes,
+                                       contents_path=listing)
+            shown = lftp.script_for_log(**self._script_args(job, password), clashes=clashes,
+                                        contents_path=listing)
             # Local paths may hold bytes that aren't UTF-8; pass them as-is.
             script_bytes = script.encode("utf-8", "surrogateescape")
         except ValueError as exc:       # ScriptError, or an unencodable path
@@ -2807,6 +2892,11 @@ class JobManager(QObject):
             except OSError as exc:
                 log.warning("job %s: could not read the listing: %s", job.id, exc)
                 code = code or 1
+        if path is not None and code == 0:
+            try:
+                os.replace(path, job.contents_path)      # what the list shows inside
+            except OSError:
+                pass
         self._end_listing(job.id)
         self._log_starts.pop(job.id, None)
         if code != 0:
@@ -3138,7 +3228,7 @@ class JobManager(QObject):
             if running.target == target:
                 got = running.result
         if job.id not in self._scans and now >= self._next_scan.get(job.id, 0.0):
-            self._scans[job.id] = BackgroundScan(target)
+            self._scans[job.id] = BackgroundScan(target, per_file=job.is_dir)
             self._next_scan[job.id] = now + BIG_TREE_SCAN_S
         return got
 
@@ -3161,10 +3251,12 @@ class JobManager(QObject):
                 if got is not None:
                     scan, read = got
             elif now >= self._next_scan.get(job.id, 0.0):
-                scan = scan_payload(target)
+                scan = scan_payload(target, per_file=job.is_dir)
                 slow = scan.files > BIG_TREE_FILES
                 self._next_scan[job.id] = now + (BIG_TREE_SCAN_S if slow else 0.0)
             if scan is not None:
+                if job.is_dir:
+                    job.file_done, job.file_busy = scan.per_file, scan.busy
                 job.done_bytes = scan.done_bytes
                 meter = self._meters.setdefault(job.id, RateMeter())
                 job.speed = meter.update(job.done_bytes, now)
@@ -3537,6 +3629,14 @@ class JobManager(QObject):
         try:
             with os.scandir(LOG_DIR) as entries:
                 for entry in entries:
+                    if entry.name.endswith(CONTENTS_SUFFIX) \
+                            and entry.name[:-len(CONTENTS_SUFFIX)] not in keep:
+                        try:
+                            if entry.is_file(follow_symlinks=False):
+                                os.unlink(entry.path)
+                        except OSError:
+                            pass
+                        continue
                     if entry.name.endswith(".list") and _ID.match(entry.name[:-5]):
                         try:
                             if entry.is_file(follow_symlinks=False):

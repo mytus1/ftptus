@@ -9,11 +9,20 @@ macOS version (Apple Silicon, ad-hoc signed) is released alongside it. docs/guid
 DESIGN.md is the UI spec.
 
 ## Current work
-Where things stand (2026-12-13), for picking up on another machine or
+Where things stand (2026-12-19), for picking up on another machine or
 another Claude account. This file is the whole handover: Claude's memory
 files stay on the machine that wrote them, so anything learned belongs here.
-Nothing in the code has changed since the 1.0.0 docs (the last session's
-work was outside this repository); `main` and GitHub are the same.
+- **Since 1.0.0, not released yet** (CHANGELOG "Not released yet"), both
+  asked for by the user on 2026-12-19:
+  - Shares opened in Dolphin (`smb://`) can be chosen and downloaded into:
+    `ftptus/kiofuse.py` asks KDE's kio-fuse for the share's folder;
+    `tests/smb_e2e.py` proves it against a throwaway Samba share.
+    kio-fuse's folder changes at every login (kept paths are opened again).
+  - A folder download's row in Transfers opens to a row per file, each
+    with its own status and bar: lftp writes `find -l` of the folder to
+    `<log dir>/<job id>.contents` before the mirror (`jobs.job_files`
+    reads it), and the folder's scan measures each file.
+  Not yet tried by the user in their own session, and not pushed.
 - **1.0.0 is released** (2026-12-06, tag `v1.0.0` at 245e6d4; first
   tagged at 49b2534, moved the same hour so the packages carry docs that
   call macOS released, not a preview):
@@ -54,7 +63,7 @@ work was outside this repository); `main` and GitHub are the same.
 - **On a new machine:** set the commit identity (see Publishing), run
   `./tools/install-hooks.sh`, ask the user for the `.privacy-words` list,
   and install the check tools (`python-pyftpdlib python-pyopenssl
-  python-build python-installer namcap`; the user runs pacman; on a Mac,
+  python-build python-installer namcap samba kio-fuse`; the user runs pacman; on a Mac,
   `pip install pyftpdlib pyopenssl` in `.venv` and `brew install lftp`).
 
 ## Hard rules
@@ -170,6 +179,7 @@ python -m unittest discover -s tests/unit -t .     # ~1,100 tests on Linux; offl
 for f in tests/previews/*.py; do python3 "$f"; done   # every UI state, light and dark, with self-checks
 python3 tests/smoke_gui.py                          # the real window on the desktop, offline
 python3 tests/ftp_e2e.py                            # real window vs local FTP/FTPS servers (needs pyftpdlib, pyopenssl)
+python3 tests/smb_e2e.py                            # real window into a throwaway Samba share via kio-fuse (Linux; skips without samba, kio-fuse)
 cd packaging/arch && ./build.sh                     # Linux package (runs the unit tests and namcap)
 python3 tools/privacy_check.py --history            # no personal details in any commit
 ```

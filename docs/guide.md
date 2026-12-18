@@ -302,6 +302,14 @@ left** and **To** (a folder on this computer, or a folder on the server).
 Right-click the column titles to show or hide columns, go back to **Queue
 order** or reset them.
 
+A folder you download has an arrow (›) at the start of its row: click it,
+or press `→`, to see every file in the folder, each on its own row with
+its status (**Downloading**, **Waiting**, **Paused**, **Done**), its
+progress bar and how much of it is here, like FileZilla's queue. `←` hides
+them again. The files appear as soon as the folder has been listed on the
+server, just before the download starts; a folder with more than 20,000
+files shows the first 20,000. A folder you upload has no file rows.
+
 ### Statuses
 
 | Status | What it means |
@@ -818,7 +826,12 @@ freezes the window), every few seconds.
 Because lftp writes parts at many places in a file at once, the file's
 *length* reaches its final value almost at once, so the app reads the
 *blocks actually written* (`st_blocks * 512`, at most the length) instead.
-Speed is a smoothed rate, and the time left comes from it.
+Speed is a smoothed rate, and the time left comes from it. A folder's
+files are measured one by one in the same pass, which is where each file's
+row in Transfers gets its progress; the list of files itself is lftp's
+`find -l` listing of the folder, which the download writes to a file of
+the app's own (beside the job's log) on its own connection just before it
+starts.
 
 For an upload, the app reads how far lftp has read the file (or, for a
 folder, how much it has read in total) from `/proc`, minus what is still

@@ -277,9 +277,14 @@ def run(app, protocol: str, home: Path, certfile: Path, work: Path) -> None:
 
         leaked = False
         most_conns = 0
+        live_rows: set[str] = set()          # what the folder's file rows said meanwhile
         start = time.monotonic()
         while time.monotonic() - start < 180:
             pump(app, 0.5)
+            if folder_job.phase is Phase.DOWNLOADING:
+                window.downloads.show_files(folder_job.id)
+                live_rows.update(r["Status"] + (" %" if r["Progress"] not in ("", "100%") else "")
+                                 for r in window.downloads.file_rows(folder_job.id))
             for proc in list(window.manager._procs.values()):
                 leaked = leaked or cmdline_has(proc.pid, live.PASSWORD)
             most_conns = max(most_conns, file_job.connections or 0, folder_job.connections or 0)
@@ -289,6 +294,9 @@ def run(app, protocol: str, home: Path, certfile: Path, work: Path) -> None:
         for job in (folder_job, file_job):
             check(job.phase is Phase.DONE, f"{protocol}: {job.name} finishes",
                   f"{job.phase} {job.error or ''}".strip())
+        check({"Downloading %", "Waiting"} <= live_rows or {"Downloading %", "Done"} <= live_rows,
+              f"{protocol}: while the folder downloads, its files' rows follow it",
+              str(sorted(live_rows)))
         check(not leaked, f"{protocol}: the password never appears on lftp's command line")
         if took >= 4:           # the manager samples connections once a second
             check(most_conns > 1, f"{protocol}: several connections at once", f"up to {most_conns}")
@@ -304,6 +312,16 @@ def run(app, protocol: str, home: Path, certfile: Path, work: Path) -> None:
         if folder_job.phase is Phase.DONE:
             check(tree_md5s(dest / "Season 1") == tree_md5s(home / "pub" / "Season 1"),
                   f"{protocol}: every file in the folder is identical (MD5)")
+            panel = window.downloads
+            pump(app, 0.2)
+            panel.show_files(folder_job.id)
+            rows = panel.file_rows(folder_job.id)
+            want = sorted(str(p.relative_to(home / "pub" / "Season 1"))
+                          for p in (home / "pub" / "Season 1").rglob("*") if p.is_file())
+            check(sorted(r["Name"] for r in rows) == want
+                  and all(r["Status"] == "Done" for r in rows),
+                  f"{protocol}: the folder's row lists each of its files, done",
+                  str([(r["Name"], r["Status"]) for r in rows]))
 
         upload_checks(app, window, protocol, home, local, target_name, answers, conflicts)
         manage_checks(app, window, protocol, home, person)

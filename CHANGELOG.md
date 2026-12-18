@@ -9,6 +9,9 @@
   sign in again opens it by itself.
 - A drive that doesn't report its size no longer shows "0 B free" or
   refuses downloads as too big.
+- **See what's inside a folder download**: its row in Transfers opens
+  (the arrow, or `→`) to a row for every file in the folder, each with its
+  own status, progress bar and size, like FileZilla's queue.
 
 ## 1.0.0
 The first release, for Linux and macOS. Changes

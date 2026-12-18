@@ -145,6 +145,8 @@ class DownloadsPanel(QWidget):
     def status_line(self, job_id) -> str       # the whole line (= Details, tooltip)
     def cell_text(self, job_id, column) -> str # column by index or title
     def row_texts(self, job_id) -> dict[str, str]
+    def file_rows(self, job_id) -> list[dict[str, str]]   # a folder's files: Name, Status, Progress, Size
+    def show_files(self, job_id, shown=True) -> bool;  def files_shown(self, job_id) -> bool
     def state_for(self, job_id) -> RowState | None
     def selected_ids(self) -> list[str];  def select(self, job_ids) -> None
     def menu_for(self, job_ids) -> QMenu | None;  def columns_menu(self) -> QMenu
@@ -162,9 +164,23 @@ Binds to `manager.job_added/job_changed/job_removed/jobs_reset`.
   `manager.clear_finished()`) — each shown only when it applies — and
   `Start later…` (Round 4).
 * **The list**, in a card like the file list: a `QTreeView` over
-  `DownloadsModel` (`QAbstractTableModel`) through a `QSortFilterProxyModel`.
+  `DownloadsModel` (`QAbstractItemModel`) through a `QSortFilterProxyModel`.
   One single-line row per download, every download (no "finished earlier"
   fold); uniform rows of font height + 8 px, 16 px icons.
+* **A folder download's files**, as FileZilla's queue shows them: its row
+  has a chevron (› shut, ⌄ open; Right and Left on the keyboard) and, open,
+  a row under it for each file in the folder (its path inside the folder:
+  `Season 1/Episode 01.mkv`), with its own Status (`Downloading`,
+  `Waiting`, `Paused`, `Done`, `Downloaded` while the folder moves, `Not
+  finished` / `Not downloaded` when the folder couldn't), bar, `43%` and
+  Size; Speed, Time left and To stay with the folder. Shut at first. The
+  files come from the folder's listing (`jobs.job_files`, lftp `find -l`
+  written by the download itself, at most 20,000) and each file's bytes
+  on disk from the same measurement as the folder's. A file's row is
+  plain: no hover fill, no button, never selected, skipped by the
+  keyboard; every action stays with the transfer. Sorting by a column
+  sorts the files among themselves, under their folder. Uploads have no
+  file rows.
 
   | Column | Shows | Sorts by |
   |---|---|---|
@@ -489,6 +505,15 @@ or in Settings.
   answer to "where do downloads go". The old "Save to" picker becomes that
   pane's places menu (Downloads, recent folders, drives with free space);
   staging for NTFS/exFAT/FAT and "isn't plugged in" work as before.
+* **A share opened in Dolphin** (Linux, `kiofuse.py`): an `smb://` address
+  pasted into This computer's path field, or picked in either "Choose
+  another folder…" dialog (KDE's, which browses Network), is opened through
+  kio-fuse (D-Bus `org.kde.KIOFuse`, on a thread) and shown as its folder;
+  "Opening smb://…" meanwhile, and plain words if it can't (kio-fuse
+  missing: the pacman line). The share is named by its share name, is
+  prepared first (as NTFS), has Windows names, and no free space is shown
+  or checked (it reports none). Its folder changes at every login: a saved
+  one is opened again by itself, and a transfer waits "for media to open".
 * Each pane has its own action row under its list: the selection summary,
   Clear, and its action — **Upload** (left) / **Download** (right). Only the
   pane with ticks shows its action as the accent button, so there is still

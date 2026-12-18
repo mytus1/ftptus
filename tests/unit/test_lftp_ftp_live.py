@@ -254,6 +254,38 @@ class PlainFtpLiveTest(_LiveBase):
         self.download_file_and_folder(server)
         self.assertIn(("USER", USER), server.commands)
 
+    def test_a_folder_is_listed_with_sizes_before_it_downloads(self):
+        # The listing the Transfers list shows inside a folder's row: written
+        # by the download's own lftp, then the folder downloads as always.
+        server = self.start_server()
+        listing = self.dest.parent / f"{self.dest.name}.contents"
+        script = lftp.build_script(
+            host="127.0.0.1", user=USER, port=server.port, password=PASSWORD,
+            remote_path="/My Show [2024]", local_dir=str(self.dest), local_name="Show",
+            is_dir=True, segments=4, parallel=2, protocol=self.protocol,
+            contents_path=str(listing))
+        code, out, _ = self.run_lftp(script)
+        self.assertEqual(code, 0, out)
+        self.assert_same_tree(self.root / "My Show [2024]", self.dest / "Show")
+        lines = listing.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        self.assertEqual(sorted(lftp.parse_contents(lines, "/My Show [2024]")), [
+            ("Season 1/ep1.bin", 1 * MiB + 17), ("Season 1/ep2.bin", 300_000),
+            ("notes.txt", 6)])
+
+    def test_a_folder_that_cant_be_listed_still_downloads(self):
+        # The listing fails (a file of that name can't be written): the
+        # download goes on regardless.
+        server = self.start_server()
+        listing = self.dest / "no such folder" / "x.contents"
+        script = lftp.build_script(
+            host="127.0.0.1", user=USER, port=server.port, password=PASSWORD,
+            remote_path="/My Show [2024]", local_dir=str(self.dest), local_name="Show",
+            is_dir=True, segments=4, parallel=2, protocol=self.protocol,
+            contents_path=str(listing))
+        code, out, _ = self.run_lftp(script)
+        self.assertEqual(code, 0, out)
+        self.assert_same_tree(self.root / "My Show [2024]", self.dest / "Show")
+
     def test_the_persons_lftprc_is_not_read(self):
         # lftp is started with --norc: neither a speed limit nor anything
         # else in ~/.lftprc reaches a job.  (1 kB/s would take far longer

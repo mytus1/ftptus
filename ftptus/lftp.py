@@ -453,6 +453,7 @@ def build_script(
     protocol: str = "sftp",
     cert_der: bytes | None = None,
     clashes: Sequence[Clash] = (),
+    contents_path: str = "",
 ) -> str:
     """The lftp script for one job: download `remote_path` to exactly
     `local_dir/local_name`.
@@ -474,6 +475,11 @@ def build_script(
     one beside them.  The folder's mirror leaves them out (`-x`), and each is
     fetched to its new name first (clash_plan).  Without clashes the script
     is exactly what it always was.
+
+    `contents_path` (folders only): a file of the app's own that the folder's
+    `find -l` listing is written to before the download starts, on the same
+    connection, so the Transfers list can show each file in it.  A listing
+    that fails doesn't stop the download.
     """
     port = _check_connection(protocol, host, user, port, password)
     if not is_safe_remote_path(remote_path) or not is_safe_remote_name(local_name):
@@ -490,6 +496,10 @@ def build_script(
 
     # No trailing slash: the target *is* the payload, not a folder to put it in.
     target = posixpath.join(local_dir, local_name)
+    if is_dir and contents_path:
+        if not os.path.isabs(contents_path):
+            raise ScriptError("The folder listing's file name can't be used safely.")
+        lines.append(f"find -l {quote(remote_path)} > {quote(contents_path)} || echo -n")
     if is_dir:
         # Links on the server are not recreated here (they could point
         # anywhere on this computer), and remote permission bits are ignored.
@@ -640,15 +650,16 @@ def build_list_script(
     cert_der: bytes | None = None,
 ) -> str:
     """The lftp script that lists the folder `remote_path` and everything in
-    it (`find`), connected exactly as a download is.  lftp prints one path a
-    line, the folder's own first, a folder's with a trailing "/"
-    (parse_listing reads them).  Raises ScriptError as build_script does."""
+    it (`find -l`), connected exactly as a download is.  lftp prints one item
+    a line, the folder's own first: its kind and permissions, owner, size,
+    date and path, a folder's with a trailing "/" (parse_listing and
+    parse_contents read them).  Raises ScriptError as build_script does."""
     port = _check_connection(protocol, host, user, port, password)
     if not is_safe_remote_path(remote_path):
         raise ScriptError(UNSAFE_NAME)
     lines = _preamble(protocol=protocol, host=host, user=user, port=port, password=password,
                       cert_der=cert_der, verbose=verbose)
-    lines.append(f"find {quote(remote_path)}")
+    lines.append(f"find -l {quote(remote_path)}")
     lines.append("quit")
     return "\n".join(lines) + "\n"
 
@@ -660,27 +671,59 @@ def list_script_for_log(**kwargs) -> str:
     return redact(build_list_script(**kwargs))
 
 
-def parse_listing(lines, remote_path: str) -> list[tuple[tuple[str, ...], bool]]:
-    """build_list_script's output (its lines, decoded with surrogateescape)
-    as (path below `remote_path` as a tuple of names, is it a folder) pairs.
+def _long_entries(lines, remote_path: str):
+    """`find -l` lines (build_list_script's, or a download's own listing) as
+    (path below `remote_path` as a tuple of names, kind "d" "l" or "-",
+    size or -1 when the server didn't say).
 
     A line that isn't below `remote_path` is skipped: the folder's own, and
     the pieces of a name with a line break in it (SFTP allows one), of which
-    only the first can look like a path."""
+    only the first can look like a path.  The path starts at the first
+    " /remote/path/" on the line: the fields before it (permissions,
+    owner/group, size, date) never start with a "/".  A line of plain `find`
+    (the path alone) is read too, with no size."""
     prefix = remote_path.rstrip("/") + "/"
-    found = []
     for line in lines:
         line = line.rstrip("\n")
-        if not line.startswith(prefix):
-            continue
-        rel = line[len(prefix):]
-        is_dir = rel.endswith("/")
-        if is_dir:
-            rel = rel[:-1]
+        if line.startswith(prefix):             # plain `find`: the path alone
+            fields, rel = ["-"], line[len(prefix):]
+        else:
+            at = line.find(" " + prefix)
+            fields = line[:at].split() if at > 0 else []
+            if not fields:
+                continue
+            rel = line[at + 1 + len(prefix):]
+        kind = fields[0][:1]
+        if rel.endswith("/"):
+            rel, kind = rel[:-1], "d"
+        if kind not in ("d", "l"):
+            kind = "-"
         parts = tuple(rel.split("/"))
         if not rel or any(part in ("", ".", "..") for part in parts):
             continue
-        found.append((parts, is_dir))
+        size = next((int(f) for f in fields[1:] if f.isdigit()), -1)
+        yield parts, kind, size
+
+
+def parse_listing(lines, remote_path: str) -> list[tuple[tuple[str, ...], bool]]:
+    """build_list_script's output (its lines, decoded with surrogateescape)
+    as (path below `remote_path` as a tuple of names, is it a folder) pairs.
+    Links are left out: a download never makes them (mirror --no-symlinks)."""
+    return [(parts, kind == "d") for parts, kind, _size in _long_entries(lines, remote_path)
+            if kind != "l"]
+
+
+def parse_contents(lines, remote_path: str, limit: int | None = None) -> list[tuple[str, int]]:
+    """The files a folder download fetches, from a `find -l` listing of it:
+    (path inside the folder, "Extras/notes.txt"; size, or -1 when the server
+    didn't say), in the order listed.  Folders and links are left out.  At
+    most `limit` of them."""
+    found = []
+    for parts, kind, size in _long_entries(lines, remote_path):
+        if kind == "-":
+            found.append(("/".join(parts), size))
+            if limit is not None and len(found) >= limit:
+                break
     return found
 
 

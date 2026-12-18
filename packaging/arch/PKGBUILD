@@ -36,6 +36,7 @@ optdepends=(
   'libsecret: remember the password in KWallet or another Secret Service keyring'
   'libnotify: desktop notifications when a transfer finishes or fails'
   'rclone: fill in the connection details from an existing rclone SFTP or FTP remote'
+  'kio-fuse: download into a share opened in Dolphin (an smb:// address)'
 )
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 source=("$pkgname-$pkgver.tar.gz")

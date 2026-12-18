@@ -47,15 +47,21 @@ class PayloadScan:
     done_bytes: int = 0                                     # payload bytes on disk
     status_files: list[str] = field(default_factory=list)  # lftp's pget status sidecars
     files: int = 0                                          # payload files seen
+    # With per_file (a folder): each payload file's bytes on disk, by its path
+    # inside the folder ("Extras/notes.txt"), and the files lftp is still
+    # writing (a pget status file beside them).
+    per_file: dict[str, int] = field(default_factory=dict)
+    busy: set[str] = field(default_factory=set)
 
 
-def scan_payload(root: str | os.PathLike) -> PayloadScan:
+def scan_payload(root: str | os.PathLike, per_file: bool = False) -> PayloadScan:
     """One pass over a download: bytes on disk (partially written files
     included) and lftp's status sidecars, which are not counted as payload.
 
     A folder is walked; anything else is measured as a single file, with its
     sidecar next to it.  Links are never followed: a linked folder is not
-    entered, a linked file is not counted or listed.
+    entered, a linked file is not counted or listed.  `per_file`: a folder's
+    files are also measured one by one (PayloadScan.per_file and busy).
     """
     scan = PayloadScan()
     try:
@@ -74,22 +80,27 @@ def scan_payload(root: str | os.PathLike) -> PayloadScan:
             pass
         return scan
 
-    stack = [os.fspath(root)]
+    stack = [(os.fspath(root), "")]
     while stack:
-        folder = stack.pop()
+        folder, inside = stack.pop()
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            stack.append(entry.path)
+                            stack.append((entry.path, inside + entry.name + "/"))
                         elif not entry.is_file(follow_symlinks=False):
                             continue
                         elif entry.name.endswith(STATUS_SUFFIX):
                             scan.status_files.append(entry.path)
+                            if per_file:
+                                scan.busy.add(inside + entry.name[:-len(STATUS_SUFFIX)])
                         elif not entry.name.endswith(_SIDECAR_SUFFIXES):
-                            scan.done_bytes += _done_from_stat(entry.stat(follow_symlinks=False))
+                            done = _done_from_stat(entry.stat(follow_symlinks=False))
+                            scan.done_bytes += done
                             scan.files += 1
+                            if per_file:
+                                scan.per_file[inside + entry.name] = done
                     except OSError:
                         continue
         except OSError:

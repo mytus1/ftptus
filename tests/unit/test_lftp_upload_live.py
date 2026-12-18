@@ -685,6 +685,28 @@ class SftpUploadLiveTest(_UploadCases, unittest.TestCase):
     def remote(self, root: Path, rel: str) -> str:
         return str(root / rel)
 
+    def test_a_folder_download_is_listed_with_sizes_first(self):
+        # Not an upload: the listing a folder download writes for the
+        # Transfers list, in SFTP's own `find -l` output (needs this sshd).
+        root = self.new_target()
+        show = root / "My Show"
+        (show / "Season 1").mkdir(parents=True)
+        (show / "notes.txt").write_bytes(b"hello\n")
+        (show / "Season 1" / "ep 1.bin").write_bytes(os.urandom(70_000))
+        os.symlink("/etc", show / "away")
+        dest = Path(tempfile.mkdtemp(prefix="dl-", dir=self.tmp))
+        listing = dest.parent / f"{dest.name}.contents"
+        script = lftp.build_script(
+            host="127.0.0.1", user=self.user, port=self.port, password=self.password,
+            remote_path=str(show), local_dir=str(dest), local_name="Show", is_dir=True,
+            segments=2, parallel=2, protocol="sftp", contents_path=str(listing))
+        self.assert_ok(self.run_lftp(script))
+        lines = listing.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        self.assertEqual(sorted(lftp.parse_contents(lines, str(show))),
+                         [("Season 1/ep 1.bin", 70_000), ("notes.txt", 6)])
+        self.assertEqual((dest / "Show" / "Season 1" / "ep 1.bin").read_bytes(),
+                         (show / "Season 1" / "ep 1.bin").read_bytes())
+
     def test_the_test_uses_its_own_ssh_settings(self):
         script = self.script(local=_SOURCE / "-dash first.bin", remote="/x", is_dir=False,
                              mode="new")

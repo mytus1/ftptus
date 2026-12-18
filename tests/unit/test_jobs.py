@@ -2837,10 +2837,10 @@ class NetworkFilesystemScanTest(StartTestCase):
         threads = []
         real = jobs.scan_payload
 
-        def stuck_share(target):
+        def stuck_share(target, per_file=False):
             threads.append(threading.current_thread())
             gate.wait(5)                       # the share doesn't answer yet
-            return real(target)
+            return real(target, per_file)
 
         with mock.patch.object(jobs, "scan_payload", side_effect=stuck_share):
             began = time.perf_counter()

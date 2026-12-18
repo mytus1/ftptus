@@ -1916,6 +1916,241 @@ check(oh.sectionSize(COL_NAME) == 420 and oh.isSectionHidden(COL_SPEED) and oh.u
       "the state saved by the old list (with 'Save to') restores: widths, hidden column, sort")
 panel.close()
 
+# ---- 7g. a folder's files under its row -----------------------------------------
+print("a folder's files")
+SEASON = [("Season 1/Episode 01.mkv", 1_400_000_000), ("Season 1/Episode 02.mkv", 1_380_000_000),
+          ("Season 1/Episode 10.mkv", 1_420_000_000),
+          ("Season 1/Extras/Behind the scenes.mkv", 610_000_000),
+          ("Season 1/Extras/notes.txt", 2_400), ("cover.jpg", 840_000)]
+
+
+def folder_job(manager, name, files, phase=Phase.DOWNLOADING, done=None, busy=(),
+               dest=MEDIA_TV, upto=None, **attrs) -> Job:
+    """A folder download whose listing (lftp find -l, as the download writes
+    it) holds `files`, the first `upto` of them so far; `done` / `busy` are
+    the last measurement of each file, as JobManager leaves it."""
+    job = make_job(manager, name, dest, phase, **attrs)
+    write_listing(job, files[:upto] if upto is not None else files)
+    job.file_done, job.file_busy = dict(done or {}), set(busy)
+    return job
+
+
+def write_listing(job, files) -> None:
+    lines = [f"drwxr-xr-x  user/user      4096 2026-12-19 08:50:13 {job.remote_path}/"]
+    lines += [f"-rw-r--r--  user/user  {size:>10} 2026-12-19 08:50:13 {job.remote_path}/{path}"
+              for path, size in files]
+    job.contents_path.parent.mkdir(parents=True, exist_ok=True)
+    job.contents_path.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape")
+
+
+for theme_name in ("dark", "light"):
+    set_theme(theme_name)
+    manager = new_manager()
+    measured: list[str] = []
+
+    def measure(jid, _manager=manager):
+        """Opening a paused folder measures its files (here: made up, no disk);
+        a running or finished one isn't (as JobManager.measure_files)."""
+        job = _manager.find(jid)
+        if job.phase is not Phase.PAUSED:
+            return False
+        measured.append(jid)
+        job.file_done = {"Season 1/Episode 01.mkv": 1_400_000_000,
+                         "Season 1/Episode 02.mkv": 300_000_000}
+        job.file_busy = {"Season 1/Episode 02.mkv"}
+        return True
+    manager.measure_files = measure
+    panel = new_panel(manager)
+    total = sum(size for _, size in SEASON)
+    running = folder_job(
+        manager, "Quiet Harbor Season 1", SEASON, Phase.DOWNLOADING, total_bytes=total,
+        done_bytes=2_840_000_000, speed=38_000_000, eta=95, connections=16,
+        done={"Season 1/Episode 01.mkv": 1_400_000_000, "Season 1/Episode 02.mkv": 600_000_000,
+              "cover.jpg": 840_000},
+        busy={"Season 1/Episode 02.mkv"})
+    paused = folder_job(manager, "Lantern Street Season 2", SEASON[:3], Phase.PAUSED,
+                        total_bytes=4_200_000_000, done_bytes=1_700_000_000)
+    finished = folder_job(manager, "Amber Lane Specials", SEASON[3:], Phase.DONE,
+                          total_bytes=610_842_400, done_bytes=610_842_400)
+    single = make_job(manager, "Blue.Coast.2010.1080p.mkv", DL, total_bytes=16_400_000_000)
+    upload = make_upload(manager, "Recipes", Phase.QUEUED, total_bytes=2_000_000)
+    manager.jobs_reset.emit()
+    panel.resize(1300, 560)
+    panel.show()
+    pump(0.1)
+    view, proxy = panel.view, panel.proxy
+
+    def count(job):
+        return proxy.rowCount(view.index_of(job.id))
+    if theme_name == "dark":
+        check((count(running), count(paused), count(finished), count(single), count(upload))
+              == (6, 3, 3, 0, 0),
+              "a folder download's row holds a row per file; a file and an upload hold none")
+        check(not panel.files_shown(running.id), "a folder's files start hidden")
+    check(panel.show_files(running.id) and panel.files_shown(running.id),
+          f"{theme_name}: opening the folder shows its files")
+    pump(0.05)
+    rows = panel.file_rows(running.id)
+    got = [(r["Name"], r["Status"], r["Progress"]) for r in rows]
+    check(got == [("Season 1/Episode 01.mkv", "Done", "100%"),
+                  ("Season 1/Episode 02.mkv", "Downloading", "43%"),
+                  ("Season 1/Episode 10.mkv", "Waiting", ""),
+                  ("Season 1/Extras/Behind the scenes.mkv", "Waiting", ""),
+                  ("Season 1/Extras/notes.txt", "Waiting", ""),
+                  ("cover.jpg", "Done", "100%")],
+          f"{theme_name}: each file says where it is: done, downloading (its %), waiting ({got})")
+    check(rows[1]["Size"] == f"{dp.amount(600_000_000, 1_380_000_000)}" and rows[2]["Size"],
+          f"{theme_name}: and how much of it is here ({rows[1]['Size']!r}, {rows[2]['Size']!r})")
+    panel.show_files(paused.id)
+    panel.show_files(finished.id)
+    pump(0.05)
+    check(measured == [paused.id] and [r["Status"] for r in panel.file_rows(paused.id)]
+          == ["Done", "Paused", "Paused"]
+          and panel.file_rows(paused.id)[1]["Progress"] == "22%",
+          f"{theme_name}: a paused folder is measured when opened ({measured}, "
+          f"{[(r['Status'], r['Progress']) for r in panel.file_rows(paused.id)]})")
+    check([r["Status"] for r in panel.file_rows(finished.id)] == ["Done"] * 3,
+          f"{theme_name}: a finished folder's files are all done")
+    shot(panel, f"transfers-folder-files-{theme_name}", (1300, 560))
+    measured.clear()
+
+    if theme_name == "dark":
+        # A tick: the folder's files follow the download, nothing is rebuilt.
+        spy = ModelSpy(proxy)
+        running.file_done["Season 1/Episode 02.mkv"] = 1_380_000_000
+        running.file_busy = set()
+        running.file_done["Season 1/Episode 10.mkv"] = 70_000_000
+        running.file_busy = {"Season 1/Episode 10.mkv"}
+        manager.job_changed.emit(running.id)
+        pump(0.05)
+        got = [r["Status"] for r in panel.file_rows(running.id)][:3]
+        check(got == ["Done", "Done", "Downloading"] and spy.resets == 0 and spy.layouts == 0,
+              f"a tick moves each file on, nothing reset ({got}, {spy.resets} resets)")
+
+        # The listing arrives while the folder downloads: rows come as it grows.
+        growing = folder_job(manager, "Orchard Games Finals", SEASON, Phase.DOWNLOADING, upto=2,
+                             total_bytes=total)
+        manager.job_added.emit(growing.id)
+        pump(0.05)
+        first = count(growing)
+        panel.show_files(growing.id)
+        write_listing(growing, SEASON)
+        os_utime = __import__("os").utime
+        os_utime(growing.contents_path, ns=(1, 2))          # a new size and time: read again
+        spy.clear()
+        manager.job_changed.emit(growing.id)
+        pump(0.05)
+        check((first, count(growing), spy.resets) == (2, 6, 0) and panel.files_shown(growing.id),
+              f"rows come as the listing grows, the folder stays open ({first} → "
+              f"{count(growing)}, {spy.resets} resets)")
+
+        # Files are never selected, hovered or acted on; the keyboard skips them.
+        panel.select([running.id])
+        view.setFocus(Qt.TabFocusReason)
+        view.setCurrentIndex(view.index_of(running.id))
+        QTest.keyClick(view, Qt.Key_Down)
+        pump(0.02)
+        check(view.job_id_at(view.currentIndex()) == paused.id,
+              f"Down goes from a folder to the next transfer, past its files "
+              f"({panel.model.name(view.job_id_at(view.currentIndex()))!r})")
+        child = proxy.index(1, COL_NAME, view.index_of(running.id))
+        QTest.mouseMove(view.viewport(), view.visualRect(child).center())
+        pump(0.02)
+        check(view._hover_row == -1 and view._button_row_at(view.visualRect(child).center()) < 0,
+              "a file's row has no hover fill and no button")
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.ControlModifier,
+                         view.visualRect(child).center())
+        pump(0.02)
+        check(all(panel.model.has(j) for j in panel.selected_ids()),
+              f"a click on a file selects nothing of its own ({panel.selected_ids()})")
+        # Shift+click from the folder to the transfer after its files: the
+        # two transfers, never a file's row taken for another transfer.
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, row_point(panel, running.id))
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.ShiftModifier, row_point(panel, paused.id))
+        pump(0.02)
+        check(panel.selected_ids() == [running.id, paused.id],
+              f"Shift+click across an open folder selects the transfers only "
+              f"({[panel.model.name(j) for j in panel.selected_ids()]})")
+        check(view._gap_at(view.visualRect(child).center().y()) == view.index_of(running.id).row() + 1,
+              "dragging over a folder's files drops after the folder")
+        before = panel.file_rows(running.id)
+        panel.move_transfers([finished.id], "top")
+        pump(0.05)
+        check(panel.job_ids()[0] == finished.id and panel.files_shown(running.id)
+              and panel.file_rows(running.id) == before and panel.files_shown(finished.id),
+              "moving transfers keeps each folder open with its own files")
+        click_header(panel, COL_SIZE)               # smallest first
+        sizes = [r["Name"] for r in panel.file_rows(running.id)]
+        check(sizes[:2] == ["Season 1/Extras/notes.txt", "cover.jpg"]
+              and sizes[-1] == "Season 1/Episode 10.mkv",
+              f"sorted by size, a folder's files sort among themselves ({sizes})")
+        click_header(panel, COL_SIZE)
+        click_header(panel, COL_SIZE)               # back to the queue order
+        check(panel.is_queue_order(), "and back to the queue order")
+
+        # Names are plain text: markup shows as typed, direction marks don't turn names round.
+        odd = folder_job(manager, "Odd names", [("<b>bold</b>.txt", 10),
+                                                ("invoice‮gpj.exe", 20)], Phase.QUEUED)
+        manager.job_added.emit(odd.id)
+        pump(0.05)
+        names = [r["Name"] for r in panel.file_rows(odd.id)]
+        check(names[0] == "<b>bold</b>.txt" and "‮" not in names[1],
+              f"file names are plain text ({names})")
+
+        # Taking a folder off the list takes its files with it.
+        spy.clear()
+        qt_before = len(qt_messages)
+        manager.remove(running.id)
+        pump(0.05)
+        check(not panel.model.has(running.id) and len(qt_messages) == qt_before,
+              "removing an open folder takes its files with it, quietly")
+
+    # Contrast: every colour on a file's row, and the arrow.
+    log: list = []
+    view.paint_log = log
+    panel.grab()
+    view.paint_log = None
+    files = [e for e in log if "/" in e[0]]
+    arrows = [e for e in log if e[1] == "arrow"]
+    worst = min((contrast(colour, fill), part) for _jid, part, colour, fill in files + arrows)
+    check(len(files) > 20 and arrows and worst[0] >= 4.5,
+          f"{theme_name}: a file's name, status and numbers, and the arrow, read at 4.5:1 "
+          f"or more ({len(files)} painted, worst {worst[0]:.2f}: {worst[1]})")
+    panel.close()
+
+set_theme("dark")
+manager = new_manager()
+manager.measure_files = lambda jid: False
+panel = new_panel(manager)
+many = [(f"Archive/Part {i:04d}.bin", 1_000_000 + i) for i in range(2000)]
+big = folder_job(manager, "Big archive", many, Phase.DOWNLOADING, total_bytes=2_002_000_000,
+                 done={p: 1_000_000 for p, _ in many[:900]}, busy={many[900][0]})
+manager.jobs_reset.emit()
+panel.resize(1300, 520)
+panel.show()
+pump(0.1)
+t0 = time.perf_counter()
+panel.show_files(big.id)
+pump(0.02)
+open_ms = (time.perf_counter() - t0) * 1000
+ticks = []
+for i in range(20):
+    big.file_done[many[901 + i][0]] = 500_000
+    t0 = time.perf_counter()
+    manager.job_changed.emit(big.id)
+    pump(0.01)
+    ticks.append((time.perf_counter() - t0) * 1000)
+t0 = time.perf_counter()
+panel.view.sortByColumn(COL_SIZE, Qt.DescendingOrder)
+pump(0.02)
+sort_ms = (time.perf_counter() - t0) * 1000
+panel.view.sortByColumn(-1, Qt.AscendingOrder)
+print(f"  2,000 files: opened in {open_ms:.0f} ms, ticks up to {max(ticks):.0f} ms, "
+      f"sorted by size in {sort_ms:.0f} ms")
+check(open_ms < 800 and max(ticks) < 250 and sort_ms < 1500,
+      "a folder of 2,000 files opens, ticks and sorts quickly")
+panel.close()
+
 # ---- 8. live theme switch (built dark, shown light) -------------------------
 set_theme("dark")
 manager = new_manager()

@@ -264,7 +264,7 @@ class ListScriptTest(unittest.TestCase):
     def test_it_lists_the_folder_connected_as_a_download_is(self):
         script = lftp.build_list_script(**self.ARGS)
         lines = script.splitlines()
-        self.assertEqual(lines[-2:], ['find "/data/My Show [2024]"', "quit"])
+        self.assertEqual(lines[-2:], ['find -l "/data/My Show [2024]"', "quit"])
         download = lftp.build_script(**self.ARGS, local_dir="/tmp", local_name="x", is_dir=True,
                                      segments=4, parallel=2).splitlines()
         self.assertEqual([ln for ln in lines if ln.startswith("open ")],
@@ -443,7 +443,7 @@ class ClashJobTest(StartTestCase):
         self.assertIs(self.job.phase, Phase.DOWNLOADING)
         self.assertEqual(self.popen.call_count, 1)
         text = self.stdin_text()
-        self.assertTrue(text.endswith('find "/data/Show"\nquit\n'), text)
+        self.assertTrue(text.endswith('find -l "/data/Show"\nquit\n'), text)
         self.assertIn('open -u "user,hunter2,\\"x" -p 2222 sftp://sftp.example.com', text)
         # The listing goes to its own private file, lftp's complaints to the log.
         kwargs = self.popen.call_args.kwargs
@@ -451,7 +451,7 @@ class ClashJobTest(StartTestCase):
         listing = self.logs / f"{self.job.id}.list"
         self.assertEqual(os.stat(listing).st_mode & 0o777, 0o600)
         log_text = Path(self.job.log_path).read_text()
-        self.assertIn('find "/data/Show"', log_text)
+        self.assertIn('find -l "/data/Show"', log_text)
         self.assertNotIn("hunter2", log_text)
 
     def test_then_downloads_with_the_new_names_and_says_so(self):
@@ -527,7 +527,7 @@ class ClashJobTest(StartTestCase):
         # Continue lists it again: the same names come out of the same listing.
         self.manager.enqueue_again(self.job.id)
         self.manager._start_due()
-        self.assertTrue(self.stdin_text().endswith('find "/data/Show"\nquit\n'))
+        self.assertTrue(self.stdin_text().endswith('find -l "/data/Show"\nquit\n'))
         self.listed("ep.mkv", "EP.mkv")
         first = self.stdin_text()
         with mock.patch.object(jobs.os, "getpgid", side_effect=OSError):
