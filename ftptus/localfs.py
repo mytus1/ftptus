@@ -607,7 +607,8 @@ DISK_FS = frozenset({
     "udf", "iso9660"})
 NETWORK_FS = frozenset({
     "nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "glusterfs", "davfs",
-    "sshfs", "fuse.sshfs", "fuse.rclone", "fuse.davfs2", "fuse.s3fs", "fuse.gcsfuse"})
+    "sshfs", "fuse.sshfs", "fuse.rclone", "fuse.davfs2", "fuse.s3fs", "fuse.gcsfuse",
+    "fuse.kio-fuse"})
 # Mount points that are the system itself, not a place to save to or upload from.
 _SYSTEM_PREFIXES = ("/proc", "/sys", "/dev", "/run", "/boot", "/efi", "/var", "/usr",
                     "/opt", "/snap", "/tmp", "/etc", "/srv", "/root", "/home")
@@ -716,7 +717,10 @@ def build_places(home: str, downloads: str = "", desktop: str = "", documents: s
 NAME_MAX_BYTES = 255              # the longest name Linux filesystems take (in UTF-8 bytes)
 # Drives formatted for Windows: names that differ only in capitals are the
 # same name there, and some characters can't be used at all.
-WINDOWS_FS = frozenset({"vfat", "msdos", "exfat", "ntfs", "ntfs3", "ntfs-3g", "fuseblk"})
+# (A share opened through kio-fuse is one too, as far as names go: SMB
+# takes Windows names only.)
+WINDOWS_FS = frozenset({"vfat", "msdos", "exfat", "ntfs", "ntfs3", "ntfs-3g", "fuseblk",
+                        "fuse.kio-fuse"})
 # …plus the Mac's own (case-insensitive by default) and Windows shares.
 CASE_INSENSITIVE_FS = WINDOWS_FS | frozenset({"hfsplus", "apfs", "cifs", "smb3", "smbfs"})
 _WINDOWS_CHARS = '\\:*?"<>|'
@@ -1062,7 +1066,8 @@ class LocalBackend:
     def free_space(self, path: str) -> tuple[int | None, str]:
         from . import fsinfo, places
         try:
-            return fsinfo.free_bytes(path), places.drive_name(path)
+            free = fsinfo.free_bytes(path)
+            return (free if fsinfo.free_known(free) else None), places.drive_name(path)
         except Exception:  # noqa: BLE001 - free space is a nicety
             return None, ""
 

@@ -63,6 +63,7 @@ from .paths import (
     write_private_file,
 )
 from .paths import SCRIPT_DIR as LEGACY_SCRIPT_DIR
+from . import kiofuse
 from .places import missing_drive
 from .progress import (
     RateMeter,
@@ -794,7 +795,7 @@ def _casefolding(path: Path) -> bool:
     """Whether the filesystem at `path` treats "A.txt" and "a.txt" as the
     same name (FAT, exFAT, NTFS: the staging filesystems)."""
     try:
-        return fstype(path).lower() in STAGING_FSTYPES
+        return fstype(path).lower() in STAGING_FSTYPES | {"fuse.kio-fuse"}
     except OSError:
         return False
 
@@ -931,6 +932,7 @@ def _tree_size(path: Path) -> int:
 NETWORK_FSTYPES = frozenset({
     "nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "glusterfs", "lustre", "ncpfs",
     "fuse.sshfs", "sshfs", "fuse.rclone", "fuse.s3fs", "fuse.davfs2", "davfs", "fuse.glusterfs",
+    "fuse.kio-fuse",
 })
 
 
@@ -1901,6 +1903,8 @@ class JobManager(QObject):
 
     def __init__(self, settings: Settings, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        # A share opened again (kio-fuse): the transfers waiting for it go.
+        kiofuse.opener().opened.connect(self._on_share_opened)
         self.settings = settings
         self.jobs: list[Job] = []
         # The wall clock the set time is compared with (seconds since the
@@ -1995,6 +1999,20 @@ class JobManager(QObject):
             return f"Waiting for you to sign in to {job.host or 'the server'}"
         if job.id in self._draining:
             return "Waiting for the stopped move to finish"
+        local = job.local_source if job.is_upload else job.destination
+        if kiofuse.is_stale(local):
+            # A share opened through kio-fuse at an earlier login: under
+            # today's folder once it is open again (asked for here).
+            live = kiofuse.translate(local)
+            if live != local:
+                if job.is_upload:
+                    job.local_source = live
+                else:
+                    job.destination = live
+                self._schedule_save()
+            else:
+                kiofuse.opener().open(kiofuse.address_of(kiofuse.share_root(local)))
+                return f"Waiting for {kiofuse.share_name(local)} to open"
         drive = missing_drive(job.local_source if job.is_upload else job.destination)
         if drive:
             return f"Waiting for {drive} to be plugged in"
@@ -2387,6 +2405,10 @@ class JobManager(QObject):
         that tick by hand)."""
         if self._timer.isActive():
             self._soon_timer.start()
+
+    def _on_share_opened(self, _address: str, path: str, _problem: str) -> None:
+        if path:
+            self._start_due()
 
     def _start_due(self) -> None:
         limit = max(1, int(self.settings.concurrent_jobs))

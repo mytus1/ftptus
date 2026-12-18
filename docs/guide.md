@@ -444,6 +444,20 @@ written. Free space is checked in both places before anything starts.
   similar) is written straight to the share. Its progress is checked in the
   background every few seconds, so a share that is slow to answer doesn't
   freeze the window.
+- **A share you open in Dolphin** (Network › Shared folders, or an address
+  such as `smb://nas.example.com/media`) isn't a folder other programs can
+  write to by itself. Paste its address into the path bar of "This
+  computer" (`Ctrl+L`), or pick it in **Choose another folder…**, and
+  FTPtus opens it through KDE's kio-fuse, the way Dolphin hands a share to
+  other programs; if the share needs a password, KDE asks for it. Downloads
+  to it are prepared on this computer and then moved onto the share, as
+  for a drive formatted for Windows, and names are kept to what Windows
+  allows. The share doesn't report its free space, so none is shown and
+  none is checked. After you sign in again, a transfer waiting for the
+  share says "Waiting for media to open" and opens it by itself. This
+  needs the `kio-fuse` package (`sudo pacman -S kio-fuse`; KDE Plasma
+  installs it). A share mounted the usual way (`mount -t cifs`, or a line
+  in `/etc/fstab`) works without it, and its free space is shown.
 - **On a Mac**, a download to a share (SMB, NFS, AFP, WebDAV) goes through
   the preparation folder, because lftp's many parallel writes are very slow
   over macOS's SMB client. See [macOS](#macos).

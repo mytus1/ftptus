@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import kiofuse
 from .fsinfo import free_bytes, mount_point, mounts, needs_staging
 from .paths import default_downloads_dir
 
@@ -41,7 +42,14 @@ class Place:
         return f"{self.drive} › {self.label}"
 
 
+def _mount(path: str | os.PathLike) -> str:
+    """The drive's own folder: its mount point, or a share's folder."""
+    return kiofuse.share_root(path) or mount_point(path)
+
+
 def drive_name(path: str | os.PathLike) -> str:
+    if kiofuse.is_kiofuse(path):
+        return kiofuse.share_name(path)        # the share's name, as Dolphin shows it
     mount = mount_point(path)
     if mount in _SYSTEM_MOUNTS:
         return "This computer"
@@ -51,7 +59,7 @@ def drive_name(path: str | os.PathLike) -> str:
 def describe(path: str | os.PathLike) -> Place:
     p = Path(path).expanduser()
     drive = drive_name(p)
-    mount = mount_point(p)
+    mount = _mount(p)
     if p == DOWNLOADS:
         kind, label = "downloads", "Downloads"
     elif p == HOME:
@@ -123,7 +131,11 @@ def drive_root(path: str | os.PathLike) -> str | None:
 
 
 def missing_drive(path: str | os.PathLike) -> str:
-    """The drive's name if `path` is on a drive that isn't plugged in, else ''."""
+    """The drive's name if `path` is on a drive that isn't plugged in, else ''.
+    A share opened through kio-fuse at an earlier login, not open again yet,
+    counts as one (its name)."""
+    if kiofuse.is_stale(path) and kiofuse.translate(os.fspath(path)) == os.fspath(path):
+        return kiofuse.share_name(path)
     root = drive_root(path)
     if root is None or _is_mounted(root):
         return ""

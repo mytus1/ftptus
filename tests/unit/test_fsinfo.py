@@ -158,9 +158,23 @@ class FreeBytesTest(unittest.TestCase):
 
     def test_measures_the_nearest_existing_folder(self):
         with mock.patch.object(fsinfo.shutil, "disk_usage",
-                               return_value=SimpleNamespace(free=123)) as usage:
+                               return_value=SimpleNamespace(free=123, total=1000)) as usage:
             self.assertEqual(fsinfo.free_bytes(self.tmp / "a" / "b"), 123)
         usage.assert_called_once_with(self.tmp)
+
+    def test_a_drive_that_reports_no_size_has_unknown_free_space(self):
+        # A share opened through kio-fuse says it holds 0 bytes: no space
+        # check may fail on it, and nothing is shown for it.
+        with mock.patch.object(fsinfo.shutil, "disk_usage",
+                               return_value=SimpleNamespace(free=0, total=0)):
+            free = fsinfo.free_bytes(self.tmp)
+        self.assertEqual(free, fsinfo.FREE_UNKNOWN)
+        self.assertFalse(fsinfo.free_known(free))
+        self.assertTrue(fsinfo.free_known(0))
+
+    def test_a_kio_fuse_share_is_prepared_on_this_computer_first(self):
+        with mock.patch.object(fsinfo, "fstype", return_value="fuse.kio-fuse"):
+            self.assertTrue(fsinfo.needs_staging("/run/user/1000/kio-fuse-AbC123/smb/h/s"))
 
     def test_is_zero_when_the_drive_cannot_be_measured(self):
         with mock.patch.object(fsinfo.shutil, "disk_usage", side_effect=OSError("gone")), \

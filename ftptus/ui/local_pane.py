@@ -130,7 +130,7 @@ from PySide6.QtWidgets import (
     QToolTip, QTreeView, QVBoxLayout, QWidget,
 )
 
-from .. import localfs
+from .. import fsinfo, kiofuse, localfs
 from ..humanize import friendly_date, friendly_size
 from ..localfs import FolderListing, ListError, LocalBackend, LocalEntry, PlaceItem, Selection, shown_name
 from ..validation import is_safe_remote_name
@@ -152,6 +152,7 @@ from .theme import (
     L, M, RADIUS_SM, S, XS, colors, font, list_row_height, mix, set_role,
 )
 from .widgets import (
+    choose_folder,
     OWN_HIGHLIGHT, ActionButton, Card, IconButton, Spinner, icon, label, plain_tooltip,
 )
 
@@ -1678,8 +1679,9 @@ class LocalPane(QWidget):
         self._select_after = ""            # pick this row once the list shows it
         # Replaceable, so tests never open a window or a file manager.
         self.opener: Callable[[QUrl], object] = QDesktopServices.openUrl
-        self.folder_chooser: Callable[[QWidget, str, str], str] = (
-            lambda parent, title, start: QFileDialog.getExistingDirectory(parent, title, start))
+        self.folder_chooser: Callable[[QWidget, str, str], str] = choose_folder
+        self._opening = ""                 # an smb:// address being opened (kio-fuse)
+        kiofuse.opener().opened.connect(self._on_address_opened)
         # …nor a dialog: these run name_dialog() and delete_question() and answer.
         self.ask_name: Callable[[NameDialog], str | None] = (
             lambda dialog: dialog.name() if dialog.exec() == QDialog.Accepted else None)
@@ -1897,8 +1899,18 @@ class LocalPane(QWidget):
 
     # ---- the contract -------------------------------------------------------------
     def set_folder(self, path: str) -> None:
-        """Open a folder: an absolute path, '~/…', 'file:///…', or a path
-        relative to the folder open now."""
+        """Open a folder: an absolute path, '~/…', 'file:///…', a path
+        relative to the folder open now, or a share's smb:// address (opened
+        through kio-fuse first, as Dolphin does)."""
+        if kiofuse.is_address(path):
+            self._open_address(path)
+            return
+        if kiofuse.is_stale(path):
+            live = kiofuse.translate(path)
+            if live == path:            # a share from an earlier login: open it again
+                self._open_address(kiofuse.address_of(path))
+                return
+            path = live
         target = localfs.resolve_typed(path, self._current, self._home())
         if not target:
             return
@@ -1913,6 +1925,21 @@ class LocalPane(QWidget):
 
     def current_folder(self) -> str:
         return self._current
+
+    def _open_address(self, address: str) -> None:
+        self._loc.cancel_editing()
+        self._opening = address
+        self.message.emit(f"Opening {kiofuse.shown_address(address)}…", "info")
+        kiofuse.opener().open(address)
+
+    def _on_address_opened(self, address: str, path: str, problem: str) -> None:
+        if address != self._opening:
+            return                      # asked for by someone else, or superseded
+        self._opening = ""
+        if path:
+            self.set_folder(path)
+        else:
+            self.message.emit(problem, "warning")
 
     def refresh(self) -> None:
         """List the folder again (F5).  Folder sizes measured in it are
@@ -3175,7 +3202,7 @@ class LocalPane(QWidget):
                 if place.kind == "recent":
                     text = fm.elidedText(text, Qt.ElideMiddle, 340)
                 text = _no_mnemonic(text)
-                if place.kind == "drive" and place.free is not None:
+                if place.kind == "drive" and fsinfo.free_known(place.free):
                     text += f"\t{friendly_size(place.free)} free"
                 act = menu.addAction(_place_icon(place), text)
                 tip = shown_name(place.path)

@@ -43,6 +43,7 @@ from ..config import SERVER_FIELDS, THEMES, Settings, server_label
 from ..jobs import JobManager, Phase, server_key, upload_names_ok
 from ..messages import friendly_connect_error, friendly_job_error, friendly_listing_error
 from ..naming import free_name
+from .. import kiofuse
 from ..places import describe, missing_drive
 from ..sftp import Listing, RemoteEntry, SftpBackend
 from ..validation import has_control_chars, has_direction_override, is_safe_remote_name
@@ -658,7 +659,17 @@ class MainWindow(QMainWindow):
     # ---- layout ----------------------------------------------------------
     def _initial_local_folder(self) -> str:
         s = self.settings
-        return s.local_folder or s.last_destination or ""
+        folder = s.local_folder or s.last_destination or ""
+        if kiofuse.is_stale(folder):
+            # A share opened through kio-fuse at an earlier login: today's
+            # folder if it is open already, else opened again once the
+            # window is up (_wire), and the usual folder meanwhile.
+            live = kiofuse.translate(folder)
+            if live == folder:
+                self._reopen_share = folder
+                return ""
+            return live
+        return folder
 
     def _build(self) -> None:
         self.header = HeaderBar()
@@ -867,6 +878,10 @@ class MainWindow(QMainWindow):
         bar.download_clicked.connect(self._download_selected)
         bar.clear_requested.connect(self.browser.clear_selection)
         bar.settings_requested.connect(self._edit_advanced_settings)
+        picker.message.connect(lambda text: self._flash(text, "warning"))
+        reopen = getattr(self, "_reopen_share", "")
+        if reopen:
+            QTimer.singleShot(0, lambda: self.local_pane.set_folder(reopen))
 
         self.downloads.details_requested.connect(self._show_details)
         self.downloads.show_on_server_requested.connect(self._show_job_on_server)

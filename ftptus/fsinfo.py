@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import STAGING_FSTYPES
+from .kiofuse import FSTYPE as KIO_FUSE_FSTYPE
 from .paths import DEFAULT_STAGING
 
 log = logging.getLogger(__name__)
@@ -117,10 +118,11 @@ def fstype(path: str | os.PathLike) -> str:
 
 
 def needs_staging(path: str | os.PathLike) -> bool:
-    """Prepared in the staging folder first: NTFS, exFAT and FAT; on a Mac
-    network shares too (macos.mounts.MAC_NETWORK_STAGED)."""
+    """Prepared in the staging folder first: NTFS, exFAT and FAT; a share
+    opened through kio-fuse (it sends a file to the share only once it is
+    closed); on a Mac network shares too (macos.mounts.MAC_NETWORK_STAGED)."""
     kind = fstype(path).lower()
-    if kind in STAGING_FSTYPES:
+    if kind in STAGING_FSTYPES or kind == KIO_FUSE_FSTYPE:
         return True
     if sys.platform == "darwin":
         from .macos.mounts import MAC_NETWORK_STAGED
@@ -145,10 +147,23 @@ def read_only(path: str | os.PathLike) -> bool:
         return False
 
 
+# Free space a drive doesn't report (a share opened through kio-fuse says it
+# holds 0 bytes): large enough that no space check fails on it, and shown as
+# nothing at all (free_known).
+FREE_UNKNOWN = sys.maxsize
+
+
+def free_known(free: int | None) -> bool:
+    return free is not None and free < FREE_UNKNOWN
+
+
 def free_bytes(path: str | os.PathLike) -> int:
+    """Bytes free on the drive holding `path`; FREE_UNKNOWN when it doesn't
+    say (it reports a size of 0)."""
     target = _nearest_existing(path)
     try:
-        return shutil.disk_usage(target).free
+        usage = shutil.disk_usage(target)
+        return usage.free if usage.total else FREE_UNKNOWN
     except OSError as exc:
         log.warning("disk_usage(%s) failed: %s", target, exc)
         return 0

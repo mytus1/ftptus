@@ -1,5 +1,15 @@
 # Changelog
 
+## Not released yet
+- **Shares opened in Dolphin**: paste a share's `smb://` address into the
+  path bar of "This computer", or pick the share in **Choose another
+  folder…**, and FTPtus opens it through KDE's kio-fuse and downloads into
+  it (prepared on this computer, then moved onto the share). Before, such
+  a share couldn't be chosen at all. A transfer waiting for one after you
+  sign in again opens it by itself.
+- A drive that doesn't report its size no longer shows "0 B free" or
+  refuses downloads as too big.
+
 ## 1.0.0
 The first release, for Linux and macOS. Changes
 since the last development version (1.4.3):

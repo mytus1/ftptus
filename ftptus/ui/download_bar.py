@@ -42,12 +42,12 @@ from PySide6.QtWidgets import (
     QAbstractButton, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QWidget,
 )
 
-from .. import fsinfo, places
+from .. import fsinfo, kiofuse, places
 from ..fsinfo import HEADROOM
 from ..humanize import friendly_size
 from ..paths import DEFAULT_STAGING
 from .theme import L, M, RADIUS_SM, S, XS, Colors, colors, contrast, font, mix, set_role
-from .widgets import ActionButton, icon, label, plain_tooltip
+from .widgets import ActionButton, choose_folder, icon, label, plain_tooltip
 
 if TYPE_CHECKING:
     from ..sftp import RemoteEntry
@@ -587,6 +587,7 @@ class DestinationPicker(QWidget):
 
     destination_changed = Signal(str)
     fits_changed = Signal(bool)
+    message = Signal(str)                # a problem to show (a share that wouldn't open)
     settings_requested = Signal()
     view_changed = Signal()
 
@@ -617,7 +618,9 @@ class DestinationPicker(QWidget):
         self._fits = False
         # Overridable for tests: (parent, title, start_dir) -> chosen dir or "".
         self.folder_chooser: Callable[[QWidget, str, str], str] = (
-            lambda parent, title, start: QFileDialog.getExistingDirectory(parent, title, start))
+            choose_folder)
+        self._opening = ""                       # an smb:// address being opened
+        kiofuse.opener().opened.connect(self._on_address_opened)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -658,6 +661,7 @@ class DestinationPicker(QWidget):
         return self._dest
 
     def set_destination(self, path: str) -> None:
+        path = kiofuse.translate(path) if path else path   # a share from an earlier login
         path = _norm(path)
         changed = path != self._dest
         self._dest = path
@@ -815,7 +819,9 @@ class DestinationPicker(QWidget):
             b.setToolTip("Choose where to save your downloads")
             b.setAccessibleName("Save to: no folder chosen yet")
         else:
-            free = "not available" if self._missing else f"{friendly_size(place.free)} free"
+            free = ("not available" if self._missing
+                    else f"{friendly_size(place.free)} free" if fsinfo.free_known(place.free)
+                    else "free space not reported")
             tone = "warning" if self._problem_kind in ("missing", "destination") else "muted"
             b.set_content(place_icon(place), place.title, free, tone)
             tip = f"Choose where to save your downloads\nNow saving to {place.path}"
@@ -852,9 +858,9 @@ class DestinationPicker(QWidget):
         current = _norm(self._dest)
         known = self._known()
         for place in known:
-            free = f"{friendly_size(place.free)} free"
+            free = f"{friendly_size(place.free)} free" if fsinfo.free_known(place.free) else ""
             title = place.title.replace("&", "&&")     # '&' as is, not a shortcut
-            act = QAction(place_icon(place), f"{title}\t{free}", menu)
+            act = QAction(place_icon(place), f"{title}\t{free}" if free else title, menu)
             act.setCheckable(True)
             act.setChecked(_norm(place.path) == current)
             act.setData(place.path)
@@ -884,8 +890,21 @@ class DestinationPicker(QWidget):
         self._recent = [path, *[p for p in self._recent if _norm(p) != path]][:8]
 
     def _choose(self, path: str) -> None:
+        if kiofuse.is_address(path):
+            self._opening = path
+            kiofuse.opener().open(path)
+            return
         self._remember(path)
         self.set_destination(path)
+
+    def _on_address_opened(self, address: str, path: str, problem: str) -> None:
+        if address != self._opening:
+            return
+        self._opening = ""
+        if path:
+            self._choose(path)
+        else:
+            self.message.emit(problem)
 
     def _choose_other(self) -> None:
         start = self._dest if self._dest and not self._missing else str(places.DOWNLOADS)

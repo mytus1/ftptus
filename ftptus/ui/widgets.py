@@ -389,6 +389,22 @@ class PrimaryButton(QPushButton):
         self.setMinimumHeight(34)
 
 
+def choose_folder(parent: QWidget | None, title: str, start: str) -> str:
+    """The desktop's folder dialog: a folder's path, an smb:// address when
+    the person picked a share (KDE's dialog lets them browse Network; the
+    window opens it through kio-fuse), or "" when cancelled."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtWidgets import QFileDialog
+    url = QFileDialog.getExistingDirectoryUrl(
+        parent, title, QUrl.fromLocalFile(start) if start else QUrl(),
+        QFileDialog.ShowDirsOnly, ["file", "smb"])
+    if url.isEmpty():
+        return ""
+    if url.isLocalFile():
+        return url.toLocalFile()
+    return url.toString(QUrl.PrettyDecoded) if url.scheme().lower() == "smb" else ""
+
+
 class ActionButton(PrimaryButton):
     """A pane's main action (Download, Upload): accent-filled while it is
     *the* next step (set_primary(True)), a plain button otherwise, so only
