@@ -307,6 +307,10 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-19, 1.1.0 released (Linux):** the two changes below, tag
+  `v1.1.0`; the Arch package and `FTPtus-1.1.0-macOS-arm64.zip`, both
+  built on Linux from the tagged commit. The zip hasn't been opened on the
+  Mac (nor has 1.0.0's): check the folder rows and the smb:// advice there.
 - **2026-12-19 (Linux, not port work):** shares opened in Dolphin
   (`ftptus/kiofuse.py`, KDE's kio-fuse over D-Bus) and a row per file
   under a folder download in Transfers. On macOS an `smb://` address only

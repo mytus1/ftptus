@@ -12,8 +12,7 @@ DESIGN.md is the UI spec.
 Where things stand (2026-12-19), for picking up on another machine or
 another Claude account. This file is the whole handover: Claude's memory
 files stay on the machine that wrote them, so anything learned belongs here.
-- **Since 1.0.0, not released yet** (CHANGELOG "Not released yet"), both
-  asked for by the user on 2026-12-19:
+- **1.1.0 is released** (2026-12-19), both asked for by the user that day:
   - Shares opened in Dolphin (`smb://`) can be chosen and downloaded into:
     `ftptus/kiofuse.py` asks KDE's kio-fuse for the share's folder;
     `tests/smb_e2e.py` proves it against a throwaway Samba share.
@@ -22,8 +21,11 @@ files stay on the machine that wrote them, so anything learned belongs here.
     with its own status and bar: lftp writes `find -l` of the folder to
     `<log dir>/<job id>.contents` before the mirror (`jobs.job_files`
     reads it), and the folder's scan measures each file.
-  Not yet tried by the user in their own session, and not pushed.
-- **1.0.0 is released** (2026-12-06, tag `v1.0.0` at 245e6d4; first
+  Released before the user had tried either in their own session (their
+  call); the macOS zip was again built on Linux. Published without
+  `.privacy-words` on this machine: the opsec review was a manual scan of
+  everything since 1.0.0 for host names, paths, names and addresses.
+- **1.0.0** (2026-12-06, tag `v1.0.0` at 245e6d4; first
   tagged at 49b2534, moved the same hour so the packages carry docs that
   call macOS released, not a preview):
   <https://github.com/mytus1/ftptus/releases/tag/v1.0.0> carries the Arch

@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 1.1.0
 - **Shares opened in Dolphin**: paste a share's `smb://` address into the
   path bar of "This computer", or pick the share in **Choose another
   folder…**, and FTPtus opens it through KDE's kio-fuse and downloads into

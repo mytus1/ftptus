@@ -40,6 +40,11 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-19">
+      <description>
+        <p>Download into a share you opened in Dolphin (an smb:// address), and open a folder download's row in Transfers to see the progress of every file in it.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-06">
       <description>
         <p>The first release, for Linux and macOS: browse an SFTP, FTPS or FTP server beside this computer, download at full line speed over many connections at once, and upload.</p>
