@@ -172,8 +172,10 @@ Binds to `manager.job_added/job_changed/job_removed/jobs_reset`.
   a row under it for each file in the folder (its path inside the folder:
   `Season 1/Episode 01.mkv`), with its own Status (`Downloading`,
   `Waiting`, `Paused`, `Done`, `Downloaded` while the folder moves, `Not
-  finished` / `Not downloaded` when the folder couldn't), bar, `43%` and
-  Size; Speed, Time left and To stay with the folder. Shut at first. The
+  finished` / `Not downloaded` when the folder couldn't), bar, `43%`,
+  Size and, while it is being written, its own Speed (`Job.file_speed`,
+  measured from one check of the folder to the next); Time left and To
+  stay with the folder. Shut at first. The
   files come from the folder's listing (`jobs.job_files`, lftp `find -l`
   written by the download itself, at most 20,000) and each file's bytes
   on disk from the same measurement as the folder's. A file's row is

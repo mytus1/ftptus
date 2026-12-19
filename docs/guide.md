@@ -305,8 +305,9 @@ order** or reset them.
 A folder you download has an arrow (›) at the start of its row: click it,
 or press `→`, to see every file in the folder, each on its own row with
 its status (**Downloading**, **Waiting**, **Paused**, **Done**), its
-progress bar and how much of it is here, like FileZilla's queue. `←` hides
-them again. The files appear as soon as the folder has been listed on the
+progress bar, how much of it is here and, while it downloads, its own
+speed, like FileZilla's queue. Sort by **Speed** to see the fastest files
+first. `←` hides them again. The files appear as soon as the folder has been listed on the
 server, just before the download starts; a folder with more than 20,000
 files shows the first 20,000. A folder you upload has no file rows.
 
@@ -828,7 +829,9 @@ Because lftp writes parts at many places in a file at once, the file's
 *blocks actually written* (`st_blocks * 512`, at most the length) instead.
 Speed is a smoothed rate, and the time left comes from it. A folder's
 files are measured one by one in the same pass, which is where each file's
-row in Transfers gets its progress; the list of files itself is lftp's
+row in Transfers gets its progress; a file being written (lftp's status
+file beside it, or it grew since the last pass) gets its own smoothed
+speed from one pass to the next. The list of files itself is lftp's
 `find -l` listing of the folder, which the download writes to a file of
 the app's own (beside the job's log) on its own connection just before it
 starts.

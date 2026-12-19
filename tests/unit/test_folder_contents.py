@@ -201,6 +201,68 @@ class FolderJobTest(StartTestCase):
         self.assertFalse(self.manager.measure_files(job.id))
 
 
+class FileSpeedTest(StartTestCase):
+    """Each file of a folder download has its own speed while it is written:
+    measured from one check of the folder to the next."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(jobs, "count_ssh_children", return_value=0))
+        self.enterContext(mock.patch.object(lftp, "process_started"))
+        self.enterContext(mock.patch.object(lftp, "process_ended"))
+        self.job = Job(name="My Show", remote_path="/data/My Show", is_dir=True,
+                       destination=str(self.dest))
+        self.speeds = self.manager._file_speeds
+
+    def test_from_one_measurement_to_the_next(self):
+        a, b = "Season 1/ep 1.mkv", "Season 1/ep 2.mkv"
+        busy = {a, b}
+        self.assertEqual(self.speeds(self.job, {a: 1000, b: 0}, busy, 10.0), {a: 0.0, b: 0.0})
+        self.job.file_done = {a: 1000, b: 0}
+        speeds = self.speeds(self.job, {a: 3000, b: 500}, busy, 11.0)
+        self.assertEqual(speeds, {a: 2000.0, b: 500.0})
+
+    def test_a_file_new_since_the_last_look_got_its_bytes_since_then(self):
+        a, new = "a.mkv", "b.mkv"
+        self.speeds(self.job, {a: 100}, {a}, 10.0)
+        self.job.file_done = {a: 100}
+        speeds = self.speeds(self.job, {a: 100, new: 4000}, {a, new}, 12.0)
+        self.assertEqual(speeds[new], 2000.0)
+
+    def test_files_already_there_when_the_run_started_wait_for_a_second_look(self):
+        # Their bytes came from an earlier run, not from the last second.
+        self.assertEqual(self.speeds(self.job, {"a.mkv": 10**9}, {"a.mkv"}, 10.0),
+                         {"a.mkv": 0.0})
+
+    def test_only_files_being_written(self):
+        done, idle_busy, growing = "done.txt", "stalled.mkv", "small.txt"
+        self.speeds(self.job, {done: 6, idle_busy: 100, growing: 1}, {idle_busy}, 10.0)
+        self.job.file_done = {done: 6, idle_busy: 100, growing: 1}
+        speeds = self.speeds(self.job, {done: 6, idle_busy: 100, growing: 9}, {idle_busy}, 11.0)
+        self.assertNotIn(done, speeds)                   # finished: no speed
+        self.assertEqual(speeds[growing], 8.0)           # written without a status file
+        self.assertEqual(speeds[idle_busy], 0.0)         # being written, nothing arrived
+
+    def test_measured_at_each_check_and_gone_when_it_stops(self):
+        job = self.start(name="My Show", remote_path="/data/My Show", is_dir=True)
+        target = self.dest / "My Show"
+        target.mkdir(parents=True)
+        part = target / "ep 1.mkv"
+        (target / ("ep 1.mkv" + progress.STATUS_SUFFIX)).write_text("size=1048593\n")
+        self.popen.return_value.poll.return_value = None
+        part.write_bytes(b"x" * 4096)
+        with mock.patch.object(jobs.time, "monotonic", return_value=100.0):
+            self.manager._poll_running()
+        part.write_bytes(b"x" * 4096 * 3)
+        self.manager._next_scan.clear()
+        with mock.patch.object(jobs.time, "monotonic", return_value=101.0):
+            self.manager._poll_running()
+        self.assertEqual(job.file_speed, {"ep 1.mkv": 8192.0})
+        self.manager.pause(job.id)
+        self.assertEqual(job.file_speed, {})
+        self.assertNotIn(job.id, self.manager._file_meters)
+
+
 class ClashListingIsTheContentsTest(StartTestCase):
     """On a drive that can't tell some names apart the folder is listed
     first anyway: that listing is what the row shows, not listed twice."""

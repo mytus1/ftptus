@@ -1,5 +1,10 @@
 # Changelog
 
+## Not released yet
+- **Each file's own speed**: in an open folder download, a file that is
+  downloading shows its speed in the Speed column, and sorting by Speed
+  puts the fastest files first.
+
 ## 1.1.0
 - **Shares opened in Dolphin**: paste a share's `smb://` address into the
   path bar of "This computer", or pick the share in **Choose another

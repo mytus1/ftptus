@@ -1183,7 +1183,7 @@ def name_tip(job: Job) -> str:
 @dataclass(frozen=True)
 class FileRow:
     """One file inside a folder download, as its row under the folder shows
-    it: a path inside the folder, its own status, bar and size."""
+    it: a path inside the folder, its own status, bar, size and speed."""
     path: str                    # "Season 1/Episode 01.mkv", as listed on the server
     status: str                  # "Downloading", "Waiting", "Done"…
     tone: str = "muted"          # text | muted | success | warning | danger
@@ -1194,6 +1194,8 @@ class FileRow:
     status_key: float = 0.0
     progress_key: float = -1.0
     size_key: float = -1.0
+    speed: str = ""              # "12.4 MB/s", while it is being written
+    speed_key: float = 0.0
 
 
 # Files in the order they'd be worked on, for sorting by Status.
@@ -1203,8 +1205,9 @@ _FILE_RANK = {"Downloading": 0, "Waiting": 1, "Paused": 2, "Not finished": 3,
 
 def file_row(job: Job, path: str, size: int) -> FileRow:
     """The row for the file `path` (size bytes, -1 = not known) of the folder
-    download `job`: how far it got, from the last measurement of the folder
-    (Job.file_done, Job.file_busy)."""
+    download `job`: how far it got, and how fast while it is being written,
+    from the last measurements of the folder (Job.file_done, Job.file_busy,
+    Job.file_speed)."""
     phase = job.phase
     name = shown_name(path)
     total = size if size >= 0 else -1
@@ -1234,8 +1237,10 @@ def file_row(job: Job, path: str, size: int) -> FileRow:
         size_text = amount(got, total) if started and got else friendly_size(total)
     else:
         size_text = f"{friendly_size(got)} so far" if got else ""
+    rate = float(job.file_speed.get(path) or 0.0) if words == "Downloading" else 0.0
     return FileRow(name, words, tone, frac, bar_tone, percent, size_text,
-                   float(_FILE_RANK[words]), frac if started else -1.0, float(total))
+                   float(_FILE_RANK[words]), frac if started else -1.0, float(total),
+                   friendly_speed(rate), rate)
 
 
 def file_icon(path: str) -> QIcon:
@@ -1528,10 +1533,10 @@ class DownloadsModel(QAbstractItemModel):
             if col == COL_NAME:
                 return self._file_name_key(job.id, index.row())
             return {COL_STATUS: fr.status_key, COL_PROGRESS: fr.progress_key,
-                    COL_SIZE: fr.size_key}.get(col, 0.0)
+                    COL_SIZE: fr.size_key, COL_SPEED: fr.speed_key}.get(col, 0.0)
         if role in (_DISPLAY, _ACCESSIBLE_TEXT):
             return {COL_NAME: fr.path, COL_STATUS: fr.status, COL_PROGRESS: fr.percent,
-                    COL_SIZE: fr.size}.get(col, "")
+                    COL_SIZE: fr.size, COL_SPEED: fr.speed}.get(col, "")
         if role == _TOOLTIP and col in (COL_NAME, COL_STATUS):
             return plain_tooltip(f"{fr.path}\n{fr.status}" + (f" · {fr.size}" if fr.size else ""))
         if role == _ALIGNMENT and col in _RIGHT_ALIGNED:
@@ -2014,7 +2019,7 @@ class _QueueDelegate(QStyledItemDelegate):
 
     def _paint_file(self, painter: QPainter, option, index, job: Job, fr: FileRow) -> None:
         """A file inside a folder download: its icon and path, its status in
-        its tone, its own bar and its size, on the list's plain surface."""
+        its tone, its own bar, its size and speed, on the list's plain surface."""
         view = self._view
         c = colors(view.palette())
         fill = view.row_fill(False, False)
@@ -2057,10 +2062,12 @@ class _QueueDelegate(QStyledItemDelegate):
                 pen("muted", "percent")
                 painter.drawText(QRect(inner.right() - text_w + 1, inner.top(), text_w,
                                        inner.height()), _TEXT_FLAGS | Qt.AlignRight, fr.percent)
-        elif col == COL_SIZE and fr.size and inner.width() > 0:
-            pen("muted", "size")
-            painter.drawText(inner, _TEXT_FLAGS | Qt.AlignRight,
-                             fm.elidedText(fr.size, Qt.ElideRight, inner.width()))
+        elif col in (COL_SIZE, COL_SPEED) and inner.width() > 0:
+            text, part = (fr.size, "size") if col == COL_SIZE else (fr.speed, "speed")
+            if text:
+                pen("muted", part)
+                painter.drawText(inner, _TEXT_FLAGS | Qt.AlignRight,
+                                 fm.elidedText(text, Qt.ElideRight, inner.width()))
         painter.restore()
 
     @staticmethod
@@ -3480,13 +3487,13 @@ class DownloadsPanel(QWidget):
     def file_rows(self, job_id: str) -> list[dict[str, str]]:
         """The rows of the files in a folder download, in the order shown,
         each by column title (the columns a file fills: Name, Status,
-        Progress, Size)."""
+        Progress, Size, Speed)."""
         parent = self.view.index_of(job_id)
         out = []
         for row in range(self.proxy.rowCount(parent)):
             idx = self.proxy.index(row, 0, parent)
             out.append({COLUMNS[col]: self.proxy.data(idx.siblingAtColumn(col)) or ""
-                        for col in (COL_NAME, COL_STATUS, COL_PROGRESS, COL_SIZE)})
+                        for col in (COL_NAME, COL_STATUS, COL_PROGRESS, COL_SIZE, COL_SPEED)})
         return out
 
     def show_files(self, job_id: str, shown: bool = True) -> bool:

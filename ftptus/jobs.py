@@ -338,6 +338,8 @@ class Job:
     files_seen: tuple = field(default=(), repr=False)   # the listing file read (size, mtime)
     file_done: dict = field(default_factory=dict, repr=False)
     file_busy: set = field(default_factory=set, repr=False)
+    # Each file's own speed (bytes a second) while it is being written.
+    file_speed: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         if not self.local_name:
@@ -1967,6 +1969,10 @@ class JobManager(QObject):
         self._pipes: dict[str, RedactingPipe] = {}     # verbose jobs' output (logfilter)
         self._logs: dict[str, object] = {}
         self._meters: dict[str, RateMeter] = {}
+        # A folder download's files being written: path -> its own RateMeter,
+        # and when the folder was last measured (_file_speeds).
+        self._file_meters: dict[str, dict[str, RateMeter]] = {}
+        self._file_scan_at: dict[str, float] = {}
         self._movers: dict[str, MoveWorker] = {}
         self._pending_size: dict[str, list[str]] = {}
         self._next_scan: dict[str, float] = {}     # job id -> when to measure it again
@@ -2264,6 +2270,7 @@ class JobManager(QObject):
 
     def _forget(self, job: Job) -> None:
         self._meters.pop(job.id, None)
+        self._end_file_speeds(job)
         self._next_scan.pop(job.id, None)
         self._scans.pop(job.id, None)
         self._end_listing(job.id)
@@ -2375,6 +2382,7 @@ class JobManager(QObject):
         job.eta = None
         job.connections = 0
         self._meters.pop(job_id, None)
+        self._end_file_speeds(job)
         self._next_scan.pop(job_id, None)
         self._scans.pop(job_id, None)
         if job.is_upload:
@@ -2395,6 +2403,7 @@ class JobManager(QObject):
         job.eta = None
         job.connections = 0
         self._meters.pop(job_id, None)
+        self._end_file_speeds(job)
         self._next_scan.pop(job_id, None)
         self._scans.pop(job_id, None)
         if job.is_upload:
@@ -2990,6 +2999,7 @@ class JobManager(QObject):
             return None
 
         self._meters[job.id] = RateMeter()
+        self._end_file_speeds(job)
         job.phase = Phase.DOWNLOADING
         job.error = ""
         self.job_changed.emit(job.id)
@@ -3232,6 +3242,38 @@ class JobManager(QObject):
             self._next_scan[job.id] = now + BIG_TREE_SCAN_S
         return got
 
+    def _file_speeds(self, job: Job, per_file: dict[str, int], busy: set[str],
+                     now: float) -> dict[str, float]:
+        """Each file's own speed, from this measurement of the folder and the
+        last: for the files lftp is writing (a status file beside them) or
+        that grew since.  A file that wasn't there last time got its bytes
+        since then; one already there when this run started is timed from
+        the second measurement on (its bytes came from an earlier run)."""
+        meters = self._file_meters.get(job.id, {})
+        before = self._file_scan_at.get(job.id)
+        old = job.file_done
+        kept: dict[str, RateMeter] = {}
+        speeds: dict[str, float] = {}
+        for path, done in per_file.items():
+            if path not in busy and old.get(path) == done:
+                continue                                  # not being written
+            meter = meters.get(path)
+            if meter is None:
+                meter = RateMeter()
+                if before is not None and path not in old:
+                    meter.update(0, before)               # new since the last look
+            speeds[path] = meter.update(done, now)
+            kept[path] = meter
+        self._file_meters[job.id] = kept
+        self._file_scan_at[job.id] = now
+        return speeds
+
+    def _end_file_speeds(self, job: Job) -> None:
+        """The folder's files are no longer being written by this run."""
+        self._file_meters.pop(job.id, None)
+        self._file_scan_at.pop(job.id, None)
+        job.file_speed = {}
+
     def _poll_running(self) -> None:
         now = time.monotonic()
         for job in list(self.jobs):
@@ -3256,6 +3298,7 @@ class JobManager(QObject):
                 self._next_scan[job.id] = now + (BIG_TREE_SCAN_S if slow else 0.0)
             if scan is not None:
                 if job.is_dir:
+                    job.file_speed = self._file_speeds(job, scan.per_file, scan.busy, now)
                     job.file_done, job.file_busy = scan.per_file, scan.busy
                 job.done_bytes = scan.done_bytes
                 meter = self._meters.setdefault(job.id, RateMeter())
@@ -3289,6 +3332,7 @@ class JobManager(QObject):
             job.speed = 0.0
             job.eta = None
             job.connections = 0
+            self._end_file_speeds(job)
             if job.id in self._listings:
                 self._after_listing(job, code)
                 continue
@@ -3433,6 +3477,7 @@ class JobManager(QObject):
         job.speed = 0.0
         job.eta = None
         job.connections = 0
+        self._end_file_speeds(job)
         log.warning("job %s failed: %r", job.id, message)
         self.job_changed.emit(job.id)
         self.job_finished.emit(job.id, False, message)

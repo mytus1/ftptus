@@ -1968,6 +1968,7 @@ for theme_name in ("dark", "light"):
         done={"Season 1/Episode 01.mkv": 1_400_000_000, "Season 1/Episode 02.mkv": 600_000_000,
               "cover.jpg": 840_000},
         busy={"Season 1/Episode 02.mkv"})
+    running.file_speed = {"Season 1/Episode 02.mkv": 21_400_000.0}
     paused = folder_job(manager, "Lantern Street Season 2", SEASON[:3], Phase.PAUSED,
                         total_bytes=4_200_000_000, done_bytes=1_700_000_000)
     finished = folder_job(manager, "Amber Lane Specials", SEASON[3:], Phase.DONE,
@@ -2001,6 +2002,9 @@ for theme_name in ("dark", "light"):
           f"{theme_name}: each file says where it is: done, downloading (its %), waiting ({got})")
     check(rows[1]["Size"] == f"{dp.amount(600_000_000, 1_380_000_000)}" and rows[2]["Size"],
           f"{theme_name}: and how much of it is here ({rows[1]['Size']!r}, {rows[2]['Size']!r})")
+    speeds = [r["Speed"] for r in rows]
+    check(speeds == ["", dp.friendly_speed(21_400_000), "", "", "", ""],
+          f"{theme_name}: the file being written shows its own speed, the others none ({speeds})")
     panel.show_files(paused.id)
     panel.show_files(finished.id)
     pump(0.05)
@@ -2021,11 +2025,22 @@ for theme_name in ("dark", "light"):
         running.file_busy = set()
         running.file_done["Season 1/Episode 10.mkv"] = 70_000_000
         running.file_busy = {"Season 1/Episode 10.mkv"}
+        running.file_speed = {"Season 1/Episode 10.mkv": 35_000_000.0}
         manager.job_changed.emit(running.id)
         pump(0.05)
         got = [r["Status"] for r in panel.file_rows(running.id)][:3]
         check(got == ["Done", "Done", "Downloading"] and spy.resets == 0 and spy.layouts == 0,
               f"a tick moves each file on, nothing reset ({got}, {spy.resets} resets)")
+        speeds = [r["Speed"] for r in panel.file_rows(running.id)][:3]
+        check(speeds == ["", "", dp.friendly_speed(35_000_000)],
+              f"…and each file's speed with it ({speeds})")
+        log: list = []
+        view.paint_log = log
+        panel.grab()
+        view.paint_log = None
+        painted = {part for key, part, *_ in log
+                   if key == f"{running.id}/Season 1/Episode 10.mkv"}
+        check("speed" in painted, f"the speed is painted in the file's row ({sorted(painted)})")
 
         # The listing arrives while the folder downloads: rows come as it grows.
         growing = folder_job(manager, "Orchard Games Finals", SEASON, Phase.DOWNLOADING, upto=2,
@@ -2086,6 +2101,19 @@ for theme_name in ("dark", "light"):
               f"sorted by size, a folder's files sort among themselves ({sizes})")
         click_header(panel, COL_SIZE)
         click_header(panel, COL_SIZE)               # back to the queue order
+        check(panel.is_queue_order(), "and back to the queue order")
+        running.file_speed = {"Season 1/Episode 10.mkv": 35_000_000.0,
+                              "Season 1/Extras/notes.txt": 9_000.0}
+        running.file_busy = set(running.file_speed)
+        running.file_done["Season 1/Extras/notes.txt"] = 1
+        manager.job_changed.emit(running.id)
+        view.sortByColumn(COL_SPEED, Qt.DescendingOrder)
+        pump(0.05)
+        fastest = [r["Name"] for r in panel.file_rows(running.id)][:2]
+        check(fastest == ["Season 1/Episode 10.mkv", "Season 1/Extras/notes.txt"],
+              f"sorted by speed, the fastest file comes first ({fastest})")
+        view.sortByColumn(-1, Qt.DescendingOrder)
+        pump(0.02)
         check(panel.is_queue_order(), "and back to the queue order")
 
         # Names are plain text: markup shows as typed, direction marks don't turn names round.

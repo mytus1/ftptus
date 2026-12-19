@@ -364,3 +364,28 @@ class HeaderStateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FileRowSpeedTest(unittest.TestCase):
+    """A file inside a folder download shows its own speed while it is
+    being written, and none otherwise."""
+
+    def folder(self, phase=Phase.DOWNLOADING) -> Job:
+        job = Job(name="My Show", remote_path="/srv/files/My Show", is_dir=True, destination=DL)
+        job.phase = phase
+        job.file_done = {"a.mkv": 1000, "b.mkv": 2000}
+        job.file_busy = {"a.mkv"}
+        job.file_speed = {"a.mkv": 2_500_000.0}
+        return job
+
+    def test_the_file_being_written(self):
+        row = dp.file_row(self.folder(), "a.mkv", 10_000)
+        self.assertEqual(row.status, "Downloading")
+        self.assertEqual(row.speed, "2.5 MB/s")
+        self.assertEqual(row.speed_key, 2_500_000.0)
+
+    def test_no_speed_when_done_waiting_or_paused(self):
+        job = self.folder()
+        self.assertEqual(dp.file_row(job, "b.mkv", 2000).speed, "")      # complete
+        self.assertEqual(dp.file_row(job, "c.mkv", 500).speed, "")       # not started
+        self.assertEqual(dp.file_row(self.folder(Phase.PAUSED), "a.mkv", 10_000).speed, "")
