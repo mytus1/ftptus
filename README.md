@@ -116,7 +116,8 @@ then. FTPtus has to be open at that time.
 ### 💾 External drives and shares
 NTFS, exFAT and FAT drives work too. If a drive is unplugged, its
 transfers wait for it. A read-only drive is refused before anything starts.
-On Linux, a share you opened in Dolphin (`smb://`) works too.
+On Linux, a share you opened in Dolphin (`smb://`) works too. A download
+never fills a drive: it stops first and keeps what it has.
 
 </td>
 </tr>
@@ -226,14 +227,14 @@ problem, see [SECURITY.md](SECURITY.md).
 
 ## Install
 
-Download **FTPtus 1.1.0** for Linux or macOS from the
+Download **FTPtus 1.1.1** for Linux or macOS from the
 [Releases page](https://github.com/mytus1/ftptus/releases/latest).
 
-**Arch Linux or CachyOS:** download `ftptus-1.1.1.0-1-any.pkg.tar.zst`, then
+**Arch Linux or CachyOS:** download `ftptus-1.1.1.1-1-any.pkg.tar.zst`, then
 install it (here from your Downloads folder):
 
 ```bash
-sudo pacman -U ~/Downloads/ftptus-1.1.1.0-1-any.pkg.tar.zst
+sudo pacman -U ~/Downloads/ftptus-1.1.1.1-1-any.pkg.tar.zst
 ```
 
 Open **FTPtus** from your app launcher. Everything it needs comes from the
@@ -242,7 +243,7 @@ optional extras (keyring, notifications) and how to build the package
 yourself from this repository.
 
 **macOS** (Apple Silicon, macOS 14 or newer): download
-`FTPtus-1.1.0-macOS-arm64.zip`, double-click it and move **FTPtus** to
+`FTPtus-1.1.1-macOS-arm64.zip`, double-click it and move **FTPtus** to
 Applications. It isn't from the App Store or signed by Apple, so macOS
 refuses it the first time: go to **System Settings › Privacy & Security**
 and click **Open Anyway**. The guide's [macOS section](docs/guide.md#macos)

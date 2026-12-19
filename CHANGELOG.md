@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 1.1.1
 - **A download never fills a drive any more.** One filled a system drive
   to the last byte: a download to a share opened in Dolphin is put
   together on this computer first, and nothing stopped it there. Now a

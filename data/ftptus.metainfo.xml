@@ -40,6 +40,11 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.1" date="2026-12-19">
+      <description>
+        <p>A download never fills a drive any more, a download paused in its first second no longer finishes with holes in it, and each file in an open folder download shows its own speed.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-19">
       <description>
         <p>Download into a share you opened in Dolphin (an smb:// address), and open a folder download's row in Transfers to see the progress of every file in it.</p>

@@ -33,11 +33,11 @@ Linux and on Apple Silicon Macs (see [macOS](#macos)).
 
 **Arch Linux or CachyOS:** download the package from the
 [Releases page](https://github.com/mytus1/ftptus/releases/latest)
-(`ftptus-1.1.1.0-1-any.pkg.tar.zst` for 1.1.0; GitHub writes the `1:` of
-`ftptus-1:1.1.0-1` as `1.`) and install it:
+(`ftptus-1.1.1.1-1-any.pkg.tar.zst` for 1.1.1; GitHub writes the `1:` of
+`ftptus-1:1.1.1-1` as `1.`) and install it:
 
 ```bash
-sudo pacman -U ~/Downloads/ftptus-1.1.1.0-1-any.pkg.tar.zst
+sudo pacman -U ~/Downloads/ftptus-1.1.1.1-1-any.pkg.tar.zst
 ```
 
 **macOS:** see [macOS](#macos).

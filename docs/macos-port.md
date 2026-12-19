@@ -307,6 +307,11 @@ No menu bar yet (item 11).
 ## Progress log
 Newest first. Each entry: date, what was done, what's next, anything learned.
 
+- **2026-12-19, 1.1.1 released (Linux):** downloads never fill a drive
+  (start check counts other downloads and a floor; the poll stops one
+  before its drive falls under the floor), files stopped before lftp's
+  first status save are downloaded again (SEEK_HOLE, which APFS supports
+  too: untried on the Mac), per-file speeds. Zip built on Linux again.
 - **2026-12-19, 1.1.0 released (Linux):** the two changes below, tag
   `v1.1.0`; the Arch package and `FTPtus-1.1.0-macOS-arm64.zip`, both
   built on Linux from the tagged commit. The zip hasn't been opened on the

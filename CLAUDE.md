@@ -12,7 +12,21 @@ DESIGN.md is the UI spec.
 Where things stand (2026-12-19), for picking up on another machine or
 another Claude account. This file is the whole handover: Claude's memory
 files stay on the machine that wrote them, so anything learned belongs here.
-- **1.1.0 is released** (2026-12-19), both asked for by the user that day:
+- **1.1.1 is released** (2026-12-19), the same day as 1.1.0, after a
+  download to an `smb://` share filled the user's system drive to 0 bytes
+  (it is put together in the preparation folder on `/` first):
+  - A download never fills a drive: it must fit beside the other running
+    downloads' needs plus a floor (`fsinfo.space_floor`), and the poll
+    stops it before the drive it writes to falls under that floor
+    (`JobManager._low_space`; network shares excluded, statvfs can hang).
+  - Found while testing that: a download stopped before lftp first saved
+    its pget status (1 s) was later finished with zeros in its holes
+    (`lftp -c` trusts the length). `jobs.discard_unresumable` (SEEK_HOLE)
+    removes such files before a restart. 1.0.0 and 1.1.0 had this bug.
+  - Each file in an open folder download shows its own speed.
+  A preview had a real show's title in it (now made up); it is still in
+  the published history.
+- **1.1.0** (2026-12-19), both asked for by the user that day:
   - Shares opened in Dolphin (`smb://`) can be chosen and downloaded into:
     `ftptus/kiofuse.py` asks KDE's kio-fuse for the share's folder;
     `tests/smb_e2e.py` proves it against a throwaway Samba share.
