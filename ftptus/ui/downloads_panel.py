@@ -1057,8 +1057,16 @@ class RowState:
 
 def paused_direction(job: Job) -> str:
     """What a paused row adds after "Paused" in the Status column, so it says
-    which way it was going: ' · downloading' or ' · uploading'."""
-    return SEP + ("uploading" if job.is_upload else "downloading")
+    which way it was going: ' · downloading' or ' · uploading'; and for a
+    download put together on this computer first, the room its partial copy
+    takes there until it carries on or is removed: ' · 1.7 GB kept on this
+    computer'."""
+    if job.is_upload:
+        return SEP + "uploading"
+    kept = max(0, job.done_bytes or 0)
+    if job.use_staging and job.staging_root and kept:
+        return f"{SEP}{friendly_size(kept)} kept on this computer"
+    return SEP + "downloading"
 
 
 def row_state(job: Job, position: int = 0, place: places.Place | None = None,

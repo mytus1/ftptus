@@ -15,7 +15,8 @@ import sys
 import warnings
 
 from _harness import (
-    DOWNLOADS, FAKE_DRIVES, MEDIA, MEDIA_TV, OUT, ROOT, STORAGE, install_fakes, make_app, pump,
+    DOWNLOADS, FAKE_DRIVES, MEDIA, MEDIA_TV, OUT, ROOT, SHARE, STORAGE, install_fakes, make_app,
+    pump,
     set_theme, snap,
 )
 
@@ -88,8 +89,8 @@ ORCHARD = entry("Orchard Games 11-08-2024 Rowing Finals 720p50_EN_Sportcast.mp4"
 SIZES = {BRAMBLE.path: 9_310_000_000, PURE.path: 6_228_676_078}
 # in TV Shows/
 LANTERN = entry("Lantern.Street.S02.1080p.WEB-DL.DDP5.1.H.264-NoGrp", True, 4096, TV)
-EP1 = entry("The.Bear.S03E01.1080p.WEB.h264-ETHEL.mkv", False, 2_810_000_000, TV)
-EP2 = entry("The.Bear.S03E02.1080p.WEB.h264-ETHEL.mkv", False, 2_640_000_000, TV)
+EP1 = entry("Copper.Kettle.S03E01.1080p.WEB.h264-NoGrp.mkv", False, 2_810_000_000, TV)
+EP2 = entry("Copper.Kettle.S03E02.1080p.WEB.h264-NoGrp.mkv", False, 2_640_000_000, TV)
 MULTI = [BRAMBLE, PARAKEETS, PURE, EP1, EP2]
 MULTI_SIZES = {**SIZES}
 
@@ -347,8 +348,23 @@ def check_api():
     pk.destination_changed.connect(seen.append)
     pk.set_destination(MEDIA_TV + "/")
     assert seen == [MEDIA_TV] and pk.destination() == MEDIA_TV
-    hint = "Goes to this computer first, then moves to Media automatically."
-    assert pk.staging_message() == hint
+    first = "Goes to this computer first, then moves to Media automatically."
+    hint = pk.staging_message()
+    # …and where it is put together, with the room there: it needs that too.
+    assert hint.startswith(first + " It is put together in ") and hint.endswith(" free."), hint
+    assert pk._staging in hint, hint
+    # A share that doesn't say how much room it has: the room that counts is
+    # this computer's, where it is put together first.
+    from ftptus import kiofuse
+    kiofuse_stale, kiofuse.is_stale = kiofuse.is_stale, lambda path: False   # opened this login
+    pk.set_destination(SHARE + "/TV")
+    kiofuse.is_stale = kiofuse_stale
+    name = pk.button.accessibleName()
+    assert name.endswith(", via this computer, 21.4 GB free"), name
+    assert "21.4 GB free" in pk.staging_message(), pk.staging_message()
+    pk.set_destination(MEDIA_TV + "/")
+    seen[:] = [MEDIA_TV]                     # as before the share was tried
+    hint = pk.staging_message()
     # the hint is the picker's tooltip and the ⓘ's, not a second line
     assert hint in pk.button.toolTip() and pk.button.toolTip().startswith('<p style="white-space:pre-wrap">')
     assert hint in pk.button.accessibleDescription(), pk.button.accessibleDescription()
@@ -612,7 +628,9 @@ def run_checked(fn, *args):
     try:
         return fn(*args)
     except AssertionError as exc:
-        PROBLEMS.append(f"{fn.__name__}: {exc}")
+        import traceback
+        where = traceback.extract_tb(exc.__traceback__)[-1]
+        PROBLEMS.append(f"{fn.__name__} (line {where.lineno}: {where.line}): {exc}")
         return None
 
 

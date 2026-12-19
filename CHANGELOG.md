@@ -1,6 +1,23 @@
 # Changelog
 
 ## Not released yet
+- **A download never fills a drive any more.** One filled a system drive
+  to the last byte: a download to a share opened in Dolphin is put
+  together on this computer first, and nothing stopped it there. Now a
+  download must fit beside what the other downloads running on the same
+  drive still need, and leave half a gigabyte free (5% of a small drive);
+  while it runs it stops before the drive gets any fuller, whatever is
+  filling it, keeps what it has, and says so ("Couldn't download · stopped
+  before the drive filled up"). Try again carries on once there is room.
+- **A download paused in its first second no longer finishes with holes
+  in it.** Stopped before lftp first saved where each of its parts had got
+  to, a file was later taken as done up to its length, with zeros where
+  parts were still to come. Such a file now downloads again from the start.
+- The download bar says where a download to a share or a Windows drive is
+  put together and how much room is there ("via this computer, 59 GB
+  free"), and a paused one says how much it keeps on this computer
+  ("Paused · 31 GB kept on this computer") until it carries on or is
+  removed.
 - **Each file's own speed**: in an open folder download, a file that is
   downloading shows its speed in the Speed column, and sorting by Speed
   puts the fastest files first.

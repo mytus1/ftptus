@@ -169,6 +169,25 @@ def free_bytes(path: str | os.PathLike) -> int:
         return 0
 
 
+# Room a download always leaves on the drive it writes to: it stops before
+# the drive gets any fuller, so the drive never runs out for everything else
+# on it (the system, other programs).  A small drive keeps 5% of its size.
+SPACE_FLOOR = 512 << 20
+
+
+def space_floor(path: str | os.PathLike) -> int:
+    """Bytes a download leaves free on the drive holding `path`: SPACE_FLOOR,
+    or 5% of a drive smaller than 10 GiB; 0 when the drive doesn't say how
+    big it is (FREE_UNKNOWN)."""
+    target = _nearest_existing(path)
+    try:
+        total = shutil.disk_usage(target).total
+    except OSError as exc:
+        log.debug("disk_usage(%s) failed: %s", target, exc)
+        return SPACE_FLOOR
+    return min(SPACE_FLOOR, total // 20)
+
+
 def same_filesystem(a: str | os.PathLike, b: str | os.PathLike) -> bool:
     def dev(p: str | os.PathLike) -> int | None:
         try:

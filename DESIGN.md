@@ -111,7 +111,7 @@ same lines with "Uploading", "Uploaded", "Couldn't upload" and "uploaded".
 | DOWNLOADING | `Downloading · 2.4 of 6.2 GB · 41.5 MB/s · about 2 min left` (drop unknown parts; no total → `2.4 GB so far`) | accent | Pause |
 | MOVING | `Moving to Backup · 43% · about 3 min left` | accent | — |
 | DONE | `Downloaded · 6.2 GB` / `Uploaded · 6.2 GB` | full, success | Open folder (download) / Show on the server (upload) |
-| PAUSED | `Paused · 2.0 of 5.6 GB downloaded`; the list's Status column says `Paused · downloading` / `Paused · uploading` | muted | Resume |
+| PAUSED | `Paused · 2.0 of 5.6 GB downloaded`; the list's Status column says `Paused · downloading` / `Paused · uploading`, or for a download put together on this computer first `Paused · 31 GB kept on this computer` | muted | Resume |
 | CANCELLED | shown exactly like PAUSED ("Stopped" is retired, Round 2) | muted | Resume |
 | FAILED | `Couldn't download · {headline}` / `Couldn't upload · {headline}` + advice line | danger | Try again |
 

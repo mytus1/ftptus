@@ -811,8 +811,14 @@ class DestinationPicker(QWidget):
         place = self._place
         b = self.button
         staging = bool(place and place.needs_staging and not self._missing)
+        # Where it is put together first, and the room there: a download
+        # needs that much free on this computer too.
+        prep_free = (self._staging_free if staging and self._staging_separate
+                     and fsinfo.free_known(self._staging_free) else None)
         self._staging_text = (
             f"Goes to this computer first, then moves to {place.drive} automatically."
+            + (f" It is put together in {self._staging} first, which has "
+               f"{friendly_size(prep_free)} free." if prep_free is not None else "")
             if staging else "")
         if place is None:
             b.set_content(icon("folder"), "Choose a folder", "")
@@ -821,8 +827,11 @@ class DestinationPicker(QWidget):
         else:
             free = ("not available" if self._missing
                     else f"{friendly_size(place.free)} free" if fsinfo.free_known(place.free)
+                    else f"via this computer, {friendly_size(prep_free)} free"
+                    if prep_free is not None
                     else "free space not reported")
-            tone = "warning" if self._problem_kind in ("missing", "destination") else "muted"
+            tone = ("warning" if self._problem_kind in ("missing", "destination", "staging")
+                    else "muted")
             b.set_content(place_icon(place), place.title, free, tone)
             tip = f"Choose where to save your downloads\nNow saving to {place.path}"
             if staging:

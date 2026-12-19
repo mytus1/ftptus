@@ -124,6 +124,9 @@ _JOB_RULES: list[tuple[str, str, str]] = [
     (r"login failed|authenticat|permission denied \(publickey|password(?! redacted)",
      "The server didn't accept the login",
      "Check your sign-in in Settings, then press Try again."),
+    (r"is nearly full: .* free",
+     "Stopped before the drive filled up",
+     "Free up some space on the drive, then press Try again. What was downloaded is kept."),
     (r"no space left|has .* free but .* is needed",
      "Not enough free space",
      "Free up some space on the drive, then press Try again."),
@@ -233,12 +236,30 @@ def friendly_error(raw: str | None, destination: str | None = None) -> tuple[str
         if re.search(pattern, low):
             if advice == "{install_lftp}":
                 advice = install_lftp_advice()
-            if headline == "Not enough free space":
+            if headline == "Stopped before the drive filled up":
+                m = re.search(r"([^:(]*?) ?\(([^)]+)\) is nearly full: ([^ ]+ \S+) free", text)
+                if m:
+                    which, mount, free = m.groups()
+                    where = _drive_words(mount)
+                    if which.strip().endswith("Staging area"):
+                        target = drive_name(destination) if destination else "that drive"
+                        advice = (f"Downloads to {target} are first put together in the "
+                                  f"preparation folder on {where}, which has only {free} "
+                                  "left. Free up space there, or choose a preparation "
+                                  "folder on a bigger drive in Settings › Advanced, then "
+                                  "press Try again. What was downloaded is kept.")
+                    else:
+                        advice = (f"{where[0].upper() + where[1:]} has only {free} left. "
+                                  "Free up some space there, then press Try again. What "
+                                  "was downloaded is kept.")
+            elif headline == "Not enough free space":
                 m = re.search(r"([^:(]*?) ?\(([^)]+)\) has ([^ ]+ \S+) free "
                               r"but ([^ ]+ \S+) is needed", text)
                 if m:
                     which, mount, free, need = m.groups()
                     where = _drive_words(mount)
+                    if "other downloads going there" in text:
+                        need = f"{need} with the other downloads going there"
                     if which.strip().endswith("Staging area"):
                         # The download is prepared on a Linux drive first (NTFS,
                         # exFAT and FAT can't take its segmented writes), and that

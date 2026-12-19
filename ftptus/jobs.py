@@ -49,7 +49,8 @@ from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from . import certs, lftp
 from .config import PROTOCOLS, STAGING_FSTYPES, Settings
 from .fsinfo import (
-    HEADROOM, free_bytes, fstype, mount_point, needs_staging, read_only, same_filesystem,
+    HEADROOM, free_bytes, free_known, fstype, mount_point, needs_staging, read_only,
+    same_filesystem, space_floor,
 )
 from .logfilter import RedactingPipe
 from .naming import Clash, find_clashes, fold_key, free_name
@@ -1646,6 +1647,62 @@ def repair_resume_state(payload: Path, backup_dir: Path) -> int:
     return repaired
 
 
+def _has_hole(path: Path, st: os.stat_result) -> bool:
+    """Does the file have a hole (a part never written)?  Asked of the
+    filesystem (SEEK_HOLE), so data a drive compresses is never taken for
+    one; a drive that can't tell says there is none.  Only a file with fewer
+    blocks on disk than its length can have one, so most are never opened."""
+    if st.st_size <= 0 or st.st_blocks * 512 >= st.st_size:
+        return False
+    seek_hole = getattr(os, "SEEK_HOLE", None)
+    if seek_hole is None:
+        return False
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        return os.lseek(fd, 0, seek_hole) < st.st_size
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def discard_unresumable(payload: Path) -> list[Path]:
+    """Remove the partial files of `payload` lftp can't carry on from: written
+    in parts at once (pget), so with holes where parts were still to come,
+    and no good status file beside them to say which.  lftp -c would take
+    such a file as done up to its length and keep the holes (seen when a
+    download was stopped in its first second, before lftp first saved its
+    status).  They download again from the start instead.  Runs after
+    repair_resume_state, which puts back a status file we kept a copy of.
+    Returns what was removed.  Links are never followed or removed."""
+    if _is_real_dir(payload):
+        files = list(_regular_files(payload))
+    elif _is_regular(payload):
+        files = [payload]
+    else:
+        return []
+    removed = []
+    for path in files:
+        if path.name.endswith((_STATUS, _LEGACY_GOOD)):
+            continue
+        st = _lstat(path)
+        if st is None or not stat.S_ISREG(st.st_mode) or not _has_hole(path, st):
+            continue
+        if _status_is_good(path.with_name(path.name + _STATUS)):
+            continue
+        try:
+            path.unlink()
+            removed.append(path)
+        except OSError as exc:
+            log.warning("could not remove the unusable partial file %r: %s", str(path), exc)
+    return removed
+
+
 def _looks_like_status(path: Path) -> bool:
     got = _read_regular(path)
     return got is not None and bool(_ANY_SIZE.search(got[0].decode("utf-8", "replace")))
@@ -2704,10 +2761,13 @@ class JobManager(QObject):
     def _space_problem(self, job: Job) -> str:
         """'' if there's room, else a plain message.  What is left to fetch
         has to fit where lftp writes; a staged download's destination then
-        has to take all of it (the move brings the whole payload over)."""
-        total = job.total_bytes
-        if total <= 0:
-            return ""
+        has to take all of it (the move brings the whole payload over).  On
+        top of that, each drive keeps what the other downloads running there
+        still need (_claims_on) and its safety floor (fsinfo.space_floor),
+        so downloads that each fit alone never fill a drive together.  A
+        download of unknown size needs only those, and is stopped by the
+        poll if the drive runs low (_low_space)."""
+        total = max(0, job.total_bytes)
         remaining = max(0, total - job.done_bytes)
         if job.use_staging and job.staging_root \
                 and not same_filesystem(job.staging_root, job.destination):
@@ -2717,14 +2777,62 @@ class JobManager(QObject):
             checks = [("Destination", job.destination, remaining)]
         from .humanize import friendly_size
         for label, path, need in checks:
-            required = int(need * HEADROOM)
-            if required <= 0:
-                continue
             avail = free_bytes(path)
+            if not free_known(avail):
+                continue                     # a share that doesn't say
+            others = self._claims_on(path, job)
+            required = int(need * HEADROOM) + others + space_floor(path)
             if avail < required:
+                with_others = " with the other downloads going there" if others else ""
                 return (f"{label} ({mount_point(path)}) has {friendly_size(avail)} free but "
-                        f"{friendly_size(required)} is needed.")
+                        f"{friendly_size(required)} is needed{with_others}.")
         return ""
+
+    def _claims_on(self, path: str | os.PathLike, job: Job) -> int:
+        """Bytes the other running downloads will still write to the drive
+        holding `path`: what lftp has left to fetch where it writes, the whole
+        download at a staged one's destination, what a move has left."""
+        claims = 0
+        for other in self.jobs:
+            if other is job or other.is_upload:
+                continue
+            total = max(0, other.total_bytes)
+            if other.phase is Phase.DOWNLOADING:
+                if same_filesystem(other.work_dir, path):
+                    claims += max(0, total - other.done_bytes)
+                if other.use_staging and other.staging_root \
+                        and not same_filesystem(other.work_dir, other.destination) \
+                        and same_filesystem(other.destination, path):
+                    claims += total
+            elif other.phase is Phase.MOVING and same_filesystem(other.destination, path):
+                claims += max(0, (other.move_total or total) - other.move_done)
+        return claims
+
+    def _low_space(self, job: Job) -> str:
+        """'' while the drive a running download writes to has room, else the
+        message it is stopped with: it never takes the drive below its
+        safety floor (fsinfo.space_floor), whatever else is filling it."""
+        path = job.work_dir
+        avail = free_bytes(path)
+        if not free_known(avail) or avail >= space_floor(path):
+            return ""
+        from .humanize import friendly_size
+        label = "Staging area" if job.use_staging and job.staging_root else "Destination"
+        return (f"{label} ({mount_point(path)}) is nearly full: {friendly_size(avail)} free. "
+                "Stopped before it filled up; what was downloaded is kept.")
+
+    def _stop_short_of_space(self, job: Job, message: str) -> None:
+        """Stop a running download for want of room, keeping what it has, so
+        Try again carries on once there is space."""
+        log.warning("job %s: %s", job.id, message)
+        self._kill(job.id)
+        self._close_log(job.id)
+        self._end_listing(job.id)
+        self._meters.pop(job.id, None)
+        self._next_scan.pop(job.id, None)
+        self._scans.pop(job.id, None)
+        self._end_file_speeds(job)
+        self._fail(job, message)
 
     def _open_log(self, job: Job):
         """The job's log, appended to, owner-only.  Raises OSError."""
@@ -2791,6 +2899,11 @@ class JobManager(QObject):
             return
         # A crash or a kill we didn't see may have left a placeholder behind.
         repair_resume_state(job.staged_payload, job.resume_dir)
+        # A file stopped before lftp first saved its status has holes and
+        # nothing to say where: it starts again rather than keep them.
+        for path in discard_unresumable(job.staged_payload):
+            log.warning("job %s: %r was stopped before lftp saved its progress; "
+                        "downloading it again from the start", job.id, str(path))
         if network_filesystem(job.work_dir):
             self._slow_fs.add(job.id)          # measured every few seconds, not every second
         else:
@@ -3304,6 +3417,14 @@ class JobManager(QObject):
                 meter = self._meters.setdefault(job.id, RateMeter())
                 job.speed = meter.update(job.done_bytes, now)
                 job.eta = meter.eta(job.done_bytes, job.total_bytes)
+                # Never fill the drive: stopped before it falls under its
+                # floor, whatever is filling it.  (A network share answers
+                # slowly and says so itself when it is full.)
+                if proc is not None and job.id not in self._slow_fs:
+                    short = self._low_space(job)
+                    if short:
+                        self._stop_short_of_space(job, short)
+                        continue
 
             if proc is None:
                 job.phase = Phase.PAUSED

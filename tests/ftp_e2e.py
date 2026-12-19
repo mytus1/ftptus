@@ -278,13 +278,21 @@ def run(app, protocol: str, home: Path, certfile: Path, work: Path) -> None:
         leaked = False
         most_conns = 0
         live_rows: set[str] = set()          # what the folder's file rows said meanwhile
+        seen_downloading: dict[str, int] = {}  # a file's row: checks it said Downloading
+        speeds: set[str] = set()             # the speeds file rows showed
         start = time.monotonic()
         while time.monotonic() - start < 180:
             pump(app, 0.5)
             if folder_job.phase is Phase.DOWNLOADING:
                 window.downloads.show_files(folder_job.id)
+                rows = window.downloads.file_rows(folder_job.id)
                 live_rows.update(r["Status"] + (" %" if r["Progress"] not in ("", "100%") else "")
-                                 for r in window.downloads.file_rows(folder_job.id))
+                                 for r in rows)
+                for r in rows:
+                    if r["Status"] == "Downloading":
+                        seen_downloading[r["Name"]] = seen_downloading.get(r["Name"], 0) + 1
+                    if r["Speed"]:
+                        speeds.add(r["Speed"])
             for proc in list(window.manager._procs.values()):
                 leaked = leaked or cmdline_has(proc.pid, live.PASSWORD)
             most_conns = max(most_conns, file_job.connections or 0, folder_job.connections or 0)
@@ -297,6 +305,9 @@ def run(app, protocol: str, home: Path, certfile: Path, work: Path) -> None:
         check({"Downloading %", "Waiting"} <= live_rows or {"Downloading %", "Done"} <= live_rows,
               f"{protocol}: while the folder downloads, its files' rows follow it",
               str(sorted(live_rows)))
+        if max(seen_downloading.values(), default=0) >= 3:    # long enough to be timed
+            check(bool(speeds), f"{protocol}: a file being downloaded shows its own speed",
+                  f"{sorted(speeds)} · {seen_downloading}")
         check(not leaked, f"{protocol}: the password never appears on lftp's command line")
         if took >= 4:           # the manager samples connections once a second
             check(most_conns > 1, f"{protocol}: several connections at once", f"up to {most_conns}")
@@ -323,6 +334,8 @@ def run(app, protocol: str, home: Path, certfile: Path, work: Path) -> None:
                   f"{protocol}: the folder's row lists each of its files, done",
                   str([(r["Name"], r["Status"]) for r in rows]))
 
+        if protocol == "ftp":
+            full_drive_checks(app, window, home, work, open_and_tick)
         upload_checks(app, window, protocol, home, local, target_name, answers, conflicts)
         manage_checks(app, window, protocol, home, person)
     finally:
@@ -332,6 +345,82 @@ def run(app, protocol: str, home: Path, certfile: Path, work: Path) -> None:
         window.deleteLater()
         pump(app, 0.2)
         server.stop()
+
+
+def full_drive_checks(app, window, home: Path, work: Path, open_and_tick) -> None:
+    """A drive that fills up while lftp writes to it: the download stops
+    before it gets below the drive's safety floor, keeps what it has, says
+    so, and carries on intact after Try again.  The drive is real; only how
+    full it is comes from the test: roomy at the start, then something else
+    fills it once a few megabytes are in."""
+    from unittest import mock
+
+    from ftptus import fsinfo, jobs
+    full = work / "dest-full"
+    full.mkdir()
+    floor = fsinfo.space_floor(full)
+    real = jobs.free_bytes
+    filled = {"on": True}
+
+    def written() -> int:
+        return sum(p.lstat().st_blocks * 512 for p in full.rglob("*") if p.is_file())
+
+    def free(path) -> int:
+        if not str(path).startswith(str(full)):
+            return real(path)
+        if filled["on"] and written() >= 6 << 20:
+            return floor - (1 << 20)           # something else filled the drive
+        return 4 << 30
+
+    with mock.patch.object(jobs, "free_bytes", side_effect=free):
+        window.local_pane.set_folder(str(full))
+        ok = wait_for(app, lambda: window.download_bar.picker.destination() == str(full), 10)
+        check(ok and open_and_tick("/pub", "Big File.bin"), "full drive: a file to download")
+        window.download_bar.download_button.click()
+        job = window.manager.jobs[-1]
+        wait_for(app, lambda: job.phase is Phase.FAILED or job.phase is Phase.DONE, 60)
+        part = full / "Big File.bin"
+        kept = part.lstat().st_blocks * 512 if part.exists() else 0
+        check(job.phase is Phase.FAILED and "is nearly full" in job.error,
+              "full drive: the download stops before the drive fills",
+              f"{job.phase} {job.error}")
+        check(not window.manager._procs.get(job.id), "full drive: lftp is stopped")
+        check(0 < kept < 48 << 20, "full drive: what it had is kept", f"{kept} bytes")
+        status = window.downloads.status_text(job.id)
+        check(status.startswith("Couldn't download · stopped before the drive filled up"),
+              "full drive: it says so in plain words", status)
+        filled["on"] = False                    # room again
+        window.manager.enqueue_again(job.id)
+        wait_for(app, lambda: job.phase in (Phase.DONE, Phase.FAILED), 60)
+        same = job.phase is Phase.DONE and md5(part) == md5(home / "pub" / "Big File.bin")
+        detail = f"{job.phase} {job.error}"
+        if not same and part.exists():
+            got, want = part.read_bytes(), (home / "pub" / "Big File.bin").read_bytes()
+            bad = [i for i in range(0, max(len(got), len(want)), 1 << 20)
+                   if got[i:i + (1 << 20)] != want[i:i + (1 << 20)]]
+            zero = all(got[i:i + (1 << 20)] == bytes(1 << 20) for i in bad)
+            detail += (f" · {len(got)} of {len(want)} bytes; MiB that differ: {bad}; all zeros: {zero}"
+                       f" · in the folder: {sorted(x.name for x in full.iterdir())}")
+        check(same, "full drive: Try again carries on and the file is intact", detail)
+
+    # Paused in its first second, before lftp first saved its progress, and
+    # carried on: the file must still arrive intact.
+    early = work / "dest-early"
+    early.mkdir()
+    window.local_pane.set_folder(str(early))
+    ok = wait_for(app, lambda: window.download_bar.picker.destination() == str(early), 10)
+    check(ok and open_and_tick("/pub", "Big File.bin"), "early pause: a file to download")
+    window.download_bar.download_button.click()
+    job = window.manager.jobs[-1]
+    part = early / "Big File.bin"
+    wait_for(app, lambda: part.exists() and part.lstat().st_blocks > 0, 20)
+    window.manager.pause(job.id)
+    holes = part.exists() and part.lstat().st_blocks * 512 < part.lstat().st_size
+    window.manager.enqueue_again(job.id)
+    wait_for(app, lambda: job.phase in (Phase.DONE, Phase.FAILED), 60)
+    check(job.phase is Phase.DONE and md5(part) == md5(home / "pub" / "Big File.bin"),
+          "early pause: carried on, the file is intact",
+          f"{job.phase} {job.error} · paused with holes: {holes}")
 
 
 def guest_checks(app, home: Path, work: Path) -> None:

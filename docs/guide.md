@@ -326,6 +326,7 @@ files shows the first 20,000. A folder you upload has no file rows.
 | Downloading, or Uploading | Under way |
 | Moving to Backup | Prepared on this computer, now being moved to the drive (see [External drives](#external-drives-and-network-shares)) |
 | Paused · downloading, or Paused · uploading | Paused; **Resume** carries on where it stopped |
+| Paused · 31 GB kept on this computer | Paused, its partial copy in the preparation folder; **Resume** carries on, removing it deletes the copy |
 | Downloaded, or Uploaded | Finished |
 | Couldn't download · …, or Couldn't upload · … | Stopped, with the reason; Details says what to do |
 
@@ -415,6 +416,27 @@ existing window forward.
 
 ## External drives and network shares
 
+### Never filling a drive
+
+A download never fills the drive it writes to, whether that's the
+destination or the preparation folder:
+
+- Before it starts, it has to fit beside what the other downloads running
+  on the same drive still need, and leave the drive's **safety floor** free:
+  half a gigabyte, or 5% of a drive smaller than 10 GiB. Otherwise it
+  doesn't start: *Not enough free space*.
+- While it runs, the free space where lftp writes is checked at every
+  measurement (every second; every few seconds for a big folder). If it
+  falls under the floor, whatever is filling the drive, the download stops
+  and keeps what it has: *Couldn't download · stopped before the drive
+  filled up*. **Try again** carries on once there is room. A network share
+  is left to report a full drive itself (asking it every second could hang).
+- A file stopped before lftp first saved how far each of its parts had got
+  (lftp saves that every second) has holes and nothing to say where they
+  are. lftp would take it as done up to its length, so it downloads again
+  from the start instead. The holes are found by asking the drive for them
+  (`SEEK_HOLE`), never guessed from its size on disk.
+
 ### Drives formatted for Windows (NTFS, exFAT, FAT)
 
 lftp writes a download in many parts at many places in the file at once.
@@ -426,6 +448,10 @@ So for these drives the app first downloads into a private **preparation
 folder** on this computer. Then it moves the result to the drive ("Moving to
 Backup"). It removes the prepared copy only once the drive's copy is safely
 written. Free space is checked in both places before anything starts.
+The download bar says where it is put together and how much room is there
+(for a share that doesn't report its free space: "via this computer, 59 GB
+free"). A paused one says how much it keeps there ("Paused · 31 GB kept on
+this computer"); removing it from Transfers deletes that copy.
 
 - On Linux the drive's type is read from `/proc/self/mountinfo`. The types
   prepared this way are `ntfs3`, `ntfs`, `ntfs-3g`, `fuseblk`, `exfat`,

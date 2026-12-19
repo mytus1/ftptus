@@ -252,11 +252,15 @@ def fake_jobs(manager) -> list:
 
 
 # ---- fakes: previews never inspect real drives, mounts or config ----------
+# A share opened through kio-fuse: it doesn't say how much room it has.
+SHARE = "/run/user/1000/kio-fuse-AbC123/smb/nas.example.com/media"
+
 FAKE_DRIVES = {
     DOWNLOADS: ("This computer", "ext4", 21_400_000_000, "/"),
     str(HOME): ("This computer", "ext4", 21_400_000_000, "/"),
     MEDIA: ("Media", "ntfs3", 726_000_000_000, MEDIA),
     STORAGE: ("storage", "ext4", 449_000_000_000, STORAGE),
+    SHARE: ("media", "fuse.kio-fuse", sys.maxsize, SHARE),
 }
 
 
@@ -277,7 +281,8 @@ def install_fakes() -> None:
     fsinfo.fstype = lambda p: _fake_lookup(p)[1]
     fsinfo.free_bytes = lambda p: _fake_lookup(p)[2]
     fsinfo.mount_point = lambda p: _fake_lookup(p)[3]
-    fsinfo.needs_staging = lambda p: _fake_lookup(p)[1] in ("ntfs3", "ntfs", "exfat", "vfat", "fuseblk")
+    fsinfo.needs_staging = lambda p: _fake_lookup(p)[1] in (
+        "ntfs3", "ntfs", "exfat", "vfat", "fuseblk", "fuse.kio-fuse")
     fsinfo.same_filesystem = lambda a, b: _fake_lookup(a)[3] == _fake_lookup(b)[3]
     def fake_candidates(current=None):
         found = [
