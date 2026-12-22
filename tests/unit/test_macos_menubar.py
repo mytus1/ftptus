@@ -174,6 +174,12 @@ class _WidgetTest(unittest.TestCase):
 
 
 class MenuBarTest(_WidgetTest):
+    def test_window_destruction_disposes_of_the_global_bar(self):
+        self.w.deleteLater()
+        flush_deletes(self.app)
+        flush_deletes(self.app)
+        self.assertFalse(shiboken6.isValid(self.bar))
+
     def test_the_bar_belongs_to_no_window(self):
         self.assertIs(self.w.mac_menu_bar, self.bar)
         self.assertIsNone(self.bar.parent())

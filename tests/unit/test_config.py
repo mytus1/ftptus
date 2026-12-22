@@ -45,7 +45,8 @@ class LoadTest(unittest.TestCase):
             "recent_destinations": [None, 5, "/x", {"a": 1}],
             "last_destination": [None, 5, ["/x"]],
             "host": [None, 1, ["h"]],
-            "port": [None, "abc", True, [22], 22.5],
+            "port": [None, "abc", True, [22], 22.5, "²"],
+            "scheduled_start": [10**400],
             "segments": [None, "many", False],
             "notifications": [None, 1, "yes"],
             "verbose_logging": [0, "true"],
@@ -82,7 +83,7 @@ class LoadTest(unittest.TestCase):
         self.assertEqual((s.protocol, s.theme, s.auth_mode), ("sftp", "system", "key"))
 
     def test_an_unreadable_file_is_kept_as_bad_and_not_overwritten(self):
-        for text in ("{not json", "[1, 2, 3]", "\x00garbage"):
+        for text in ("{not json", "[1, 2, 3]", "\x00garbage", "[" * 2000 + "]" * 2000):
             with self.subTest(text=text):
                 with self.assertLogs(config.log, "WARNING"):
                     s = self.load(text)

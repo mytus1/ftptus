@@ -188,15 +188,21 @@ class SftpPasswordVerboseLiveTest(_VerboseCases, unittest.TestCase):
                 super().__init__(chan, chroot=root)
 
         loop = asyncio.new_event_loop()
+        self.addCleanup(loop.close)
         server = loop.run_until_complete(asyncssh.create_server(
             Server, "127.0.0.1", 0, server_host_keys=[host_key], sftp_factory=Files))
         thread = threading.Thread(target=loop.run_forever, daemon=True)
         thread.start()
 
         def stop():
-            loop.call_soon_threadsafe(server.close)
-            loop.call_soon_threadsafe(loop.stop)
-            thread.join(5)
+            async def close_server():
+                server.close()
+                await server.wait_closed()
+            try:
+                asyncio.run_coroutine_threadsafe(close_server(), loop).result(timeout=5)
+            finally:
+                loop.call_soon_threadsafe(loop.stop)
+                thread.join(5)
         self.addCleanup(stop)
         port = server.sockets[0].getsockname()[1]
         known = self.tmp / "known_hosts"

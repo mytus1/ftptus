@@ -12,6 +12,7 @@ build is a new app to it (docs/macos-port.md, "Risks").
 from __future__ import annotations
 
 import logging
+import sys
 
 from ..validation import is_valid_host, is_valid_password, is_valid_user
 
@@ -20,9 +21,15 @@ log = logging.getLogger(__name__)
 SERVICE = "FTPtus"
 
 try:
-    import keyring
     from keyring.errors import KeyringError, PasswordDeleteError
-except ImportError:                       # not bundled: no saved passwords
+    if sys.platform == "darwin":
+        from keyring.backends.macOS import Keyring
+        # Use the promised system store, independent of the default Python
+        # keyring configuration. Access prompts still run on the worker.
+        keyring = Keyring() if Keyring.priority > 0 else None
+    else:
+        keyring = None
+except (ImportError, RuntimeError, OSError):
     keyring = None                        # type: ignore[assignment]
     KeyringError = PasswordDeleteError = Exception   # type: ignore[assignment,misc]
 
@@ -39,7 +46,7 @@ def _account(host: str, user: str, port: int) -> str | None:
         return None
     try:
         port = int(port)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not 1 <= port <= 65535:
         return None
@@ -81,7 +88,7 @@ def lookup(host: str, user: str, port: int) -> str | None:
         return None
     if not password:
         return None
-    if not is_valid_password(password):
+    if not isinstance(password, str) or not is_valid_password(password):
         log.warning("ignoring the saved password: it has control characters")
         return None
     return password

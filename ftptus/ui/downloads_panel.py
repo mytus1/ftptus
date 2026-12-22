@@ -1817,7 +1817,7 @@ def elide_path(path: str, fm: QFontMetrics, width: int) -> str:
 _PAD = S                  # text inset at both ends of a cell
 _ICON = 16                # name and place icons
 _ICON_GAP = 6
-_BAR_H = 6                # the progress bar in a row
+_BAR_H = 8                # the progress bar in a row
 _BAR_GAP = 6              # between the bar and its percentage
 _SWEEP_MS = 50            # "working on it" bars: about 20 frames a second
 _BADGE_R = 5.5            # the ↓ / ↑ on a row's icon: radius of its disc
@@ -1893,7 +1893,7 @@ def paint_bar(p: QPainter, rect: QRectF, value: float | None, colour: QColor,
         p.drawRoundedRect(QRectF(x, rect.top(), seg, rect.height()), rad, rad)
         p.restore()
     elif value > 0:
-        width = max(rect.height(), rect.width() * min(1.0, value))
+        width = max(1.0, rect.width() * min(1.0, value))
         p.drawRoundedRect(QRectF(rect.left(), rect.top(), width, rect.height()), rad, rad)
 
 
@@ -1977,6 +1977,12 @@ class _QueueDelegate(QStyledItemDelegate):
         col = index.column()
         fill, reserve = view.cell_context(index.row(), col)
         inner = cell.adjusted(_PAD, 0, -_PAD - reserve, 0)
+        # With a horizontal scrollbar the action stays at the viewport edge.
+        # Reserve its space even when a middle column passes underneath.
+        if view.horizontalScrollBar().maximum() > 0:
+            inner.setRight(min(inner.right(), view.viewport().width() - view.button_room() - _PAD))
+            if inner.width() <= 0:
+                return
         if col == COL_NAME and view.header().visualIndex(COL_NAME) == 0:
             inner.setLeft(inner.left() + XS)        # clear of the row's rounded edge
         log = view.paint_log
@@ -2090,7 +2096,8 @@ class _QueueDelegate(QStyledItemDelegate):
             lead, rest = fm.elidedText(lead, Qt.ElideRight, rect.width()), ""
         elif rest:
             rest = fm.elidedText(rest, Qt.ElideRight, rect.width() - lead_w)
-        pen(st.card.lead_tone, "status")
+        active = st.card.phase in (Phase.DOWNLOADING, Phase.MOVING)
+        pen("accent" if active else st.card.lead_tone, "status")
         p.drawText(rect, _TEXT_FLAGS | Qt.AlignLeft, lead)
         if rest:
             pen(st.card.rest_tone, "status-rest")
@@ -2166,6 +2173,7 @@ class _QueueHeader(QHeaderView):
         c = colors(self.palette())
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.fillRect(rect, mix(c.surface, c.window, 0.60))
         f = _header_font()
         fm = QFontMetrics(f)
         painter.setFont(f)
@@ -2209,8 +2217,8 @@ class QueueView(QTreeView):
     selection; Delete removes it; Ctrl+C copies where they are on the
     server; Ctrl+Up / Ctrl+Down / Ctrl+Home / Ctrl+End move it in the
     queue; right-click or the Menu key opens the menu for the selection.
-    The row under the pointer and the selected rows show their main action
-    as a small button at the row's end.
+    Pause, Resume and Try again stay visible. Finished rows reveal their
+    folder action on hover or selection.
 
     Dragging: a left press on a row that travels further than the desktop's
     drag distance (at least _MIN_DRAG px) drags the selected rows (or the
@@ -2407,6 +2415,12 @@ class QueueView(QTreeView):
                 widths[col] -= give
                 short -= give
         roomy = _ICON + _ICON_GAP + 2 * _PAD + 44 * self.fontMetrics().averageCharWidth()
+        # Give progress a usable scale on a wide screen. Keep the room for
+        # filenames and a reason for any stalled transfer on smaller screens.
+        if COL_PROGRESS in widths and name > roomy:
+            extra = min(112, (name - roomy) // 3)
+            widths[COL_PROGRESS] += extra
+            name -= extra
         if COL_STATUS in widths and name > roomy:
             if longest is None:
                 longest = self.longest_status()
@@ -2564,7 +2578,8 @@ class QueueView(QTreeView):
     def _row_context(self, row: int) -> tuple:
         selected = self.selectionModel().isRowSelected(row, QModelIndex())
         hovered = row == self._hover_row
-        button = (selected or hovered) and bool(self.row_action(row))
+        action = self.row_action(row)
+        button = bool(action) and (action in ("pause", "resume", "retry") or selected or hovered)
         return (row, self.row_fill(selected, hovered), selected or hovered,
                 self.last_column(), button)
 
@@ -2579,12 +2594,8 @@ class QueueView(QTreeView):
         return fill, (self.button_room() if column == last else 0)
 
     def shows_button(self, row: int) -> bool:
-        """Does the row show its action button (under the pointer, or selected)?"""
-        if row < 0 or row >= self._proxy.rowCount():
-            return False
-        if row != self._hover_row and not self.selectionModel().isRowSelected(row, QModelIndex()):
-            return False
-        return bool(self.row_action(row))
+        """Hit testing uses exactly the same visibility as painting."""
+        return 0 <= row < self._proxy.rowCount() and self._row_context(row)[4]
 
     def button_rect(self, row: int) -> QRect:
         """Where a row's action button is, in viewport coordinates: at the
@@ -3131,7 +3142,7 @@ class DownloadsPanel(QWidget):
         self.setAccessibleName("Transfers")
 
         # header
-        self.title = label("Transfers", "strong")
+        self.title = label("Transfers", "heading")
         self.summary = SummaryLine()
         self.summary.setAccessibleDescription("Transfers summary")
         self.undo_notice = UndoNotice()
@@ -3243,7 +3254,6 @@ class DownloadsPanel(QWidget):
         self._header_timer.setSingleShot(True)
         self._header_timer.setInterval(0)
         self._header_timer.timeout.connect(self._refresh_header)
-        self._moved: set[str] = set()         # waiting rows whose place in line changed
         self._positions_timer = QTimer(self)
         self._positions_timer.setSingleShot(True)
         self._positions_timer.setInterval(0)
@@ -3706,6 +3716,7 @@ class DownloadsPanel(QWidget):
                 del self._pending[jid]
             self._show_notice()
         self._places.clear()
+        self._positions_timer.stop()
         self._positions = queue_positions(jobs)
         self.model.reset([(job, self._state(job), self._target(job))
                           for job in self._shown_jobs()])
@@ -3741,10 +3752,18 @@ class DownloadsPanel(QWidget):
         if self.model.has(job_id):
             self._on_changed(job_id)
             return
-        job = self._manager.find(job_id)
-        if job is None:
-            return
-        self._update_positions()
+        # The manager normally signals immediately after appending. Avoid
+        # searching and renumbering the entire list for each file in a drop.
+        jobs = self._manager.jobs
+        if jobs and jobs[-1].id == job_id:
+            job = jobs[-1]
+            if job.phase is Phase.QUEUED and not job.waiting_reason:
+                self._positions[job_id] = len(self._positions) + 1
+        else:
+            job = self._manager.find(job_id)
+            if job is None:
+                return
+            self._update_positions()
         self._insert_row(job)
         self._schedule_header()
         self._reveal_id = job_id              # the last one added wins
@@ -3790,31 +3809,23 @@ class DownloadsPanel(QWidget):
         self._schedule_header()
 
     def _update_positions(self) -> None:
-        """Recount places in line.  The transfer that changed is worded with
-        its new place straight away (by the caller); the others whose place
-        changed are re-worded once the current burst is over.  (Resume all
-        puts hundreds back in line one by one, and each would otherwise
-        re-word everyone behind it.)"""
-        new = queue_positions(self._manager.jobs)
-        if new == self._positions:
-            return
-        old, self._positions = self._positions, new
-        self._moved.update(jid for jid in old.keys() | new.keys() if old.get(jid) != new.get(jid))
+        """Coalesce a burst (Pause all, Resume all, etc.) into one recount."""
         if not self._positions_timer.isActive():
             self._positions_timer.start()
 
     def _apply_positions(self) -> None:
         self._positions_timer.stop()
-        moved, self._moved = self._moved, set()
-        for jid in moved:
-            job = self.model.job(jid)
-            if job is not None and job.phase is Phase.QUEUED:
-                self.model.update(jid, self._state(job))
+        old = self._positions
+        self._positions = queue_positions(self._manager.jobs)
+        for jid in old.keys() | self._positions.keys():
+            if old.get(jid) != self._positions.get(jid):
+                job = self.model.job(jid)
+                if job is not None and job.phase is Phase.QUEUED:
+                    self.model.update(jid, self._state(job))
 
     def _settle(self) -> None:
-        """Apply any re-wording still waiting for the end of the burst, so
-        what the hooks below report is what the list will show."""
-        if self._moved:
+        """Make synchronous reads see the same positions as the next paint."""
+        if self._positions_timer.isActive():
             self._apply_positions()
 
     def _schedule_header(self) -> None:

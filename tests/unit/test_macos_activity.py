@@ -209,6 +209,18 @@ class WatchTransfersTest(unittest.TestCase):
         self.manager.job_finished.emit("a", False, "Login failed")
         self.assertFalse(act.held)
 
+    def test_progress_updates_do_not_walk_the_queue(self):
+        class NoIteration(list):
+            def __iter__(self):
+                raise AssertionError("scanned every transfer on a progress update")
+        act = self.watch()
+        self.manager.jobs = NoIteration()
+        job = self.manager.add("a", Phase.DOWNLOADING)
+        self.manager.set(job, Phase.MOVING)
+        self.assertTrue(act.held)
+        self.manager.set(job, Phase.DONE)
+        self.assertFalse(act.held)
+
     def test_a_queue_loaded_with_a_running_job(self):
         self.manager.jobs.append(SimpleNamespace(id="a", phase=Phase.DOWNLOADING))
         act = self.watch()                               # read at once

@@ -36,7 +36,7 @@ def _valid_account(host: str, user: str, port: int) -> bool:
         return False
     try:
         return 1 <= int(port) <= 65535
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -65,11 +65,11 @@ def store(host: str, user: str, port: int, password: str) -> bool:
         proc = subprocess.run(
             cmd, input=password, text=True, capture_output=True, timeout=30, check=False
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log.warning("secret-tool store failed: %s", exc)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        log.warning("secret-tool store failed: %s", type(exc).__name__)
         return False
     if proc.returncode != 0:
-        log.warning("secret-tool store returned %s: %s", proc.returncode, proc.stderr.strip())
+        log.warning("secret-tool store returned %s", proc.returncode)
         return False
     return True
 

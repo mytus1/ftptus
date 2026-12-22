@@ -19,6 +19,10 @@ import threading
 log = logging.getLogger(__name__)
 
 HIDDEN = "XXXX"
+# A log stream can run indefinitely without a newline. Drop the entire
+# oversized record rather than redact fragments across a password boundary.
+MAX_LINE = 64 * 1024
+_OMITTED = b"[Long log line omitted]\n"
 
 # lftp's own line for the FTP password, whatever follows PASS.
 _PASS_LINE = re.compile(rb"^(.*?---> PASS ).*$", re.IGNORECASE)
@@ -78,18 +82,29 @@ class RedactingPipe:
             self.write_fd = -1
 
     def _copy(self) -> None:
-        pending = b""
+        pending = bytearray()
+        skipping = False
         try:
-            while True:
-                chunk = self._reader.read(65536)
-                if not chunk:
-                    break
-                pending += chunk
-                *lines, pending = pending.split(b"\n")
-                if lines:
-                    self._write(b"".join(redact(ln + b"\n", self._secrets) for ln in lines))
+            while chunk := self._reader.read(65536):
+                output = bytearray()
+                lines = chunk.split(b"\n")
+                for i, part in enumerate(lines):
+                    if not skipping:
+                        if len(pending) + len(part) > MAX_LINE:
+                            skipping = True
+                            output.extend(_OMITTED)
+                            pending.clear()
+                        else:
+                            pending.extend(part)
+                    if i < len(lines) - 1:
+                        if not skipping:
+                            output.extend(redact(bytes(pending), self._secrets))
+                            output.append(10)
+                        pending.clear()
+                        skipping = False
+                self._write(bytes(output))
             if pending:
-                self._write(redact(pending, self._secrets))
+                self._write(redact(bytes(pending), self._secrets))
         except (OSError, ValueError) as exc:
             log.debug("lftp log copy stopped: %s", exc)
         finally:

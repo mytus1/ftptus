@@ -524,6 +524,10 @@ class Selection:
     def count(self) -> int:
         return sum(len(t) for t in self._ticks.values())
 
+    def spans_folders(self) -> bool:
+        """Whether raw ticks span folders, before folding away descendants."""
+        return sum(bool(ticks) for ticks in self._ticks.values()) > 1
+
     def is_ticked(self, path: str) -> bool:
         folder = parent_folder(path)
         return path in self._ticks.get(folder, ())
@@ -551,6 +555,8 @@ class Selection:
         groups = sorted((f for f, t in self._ticks.items() if t), key=natural_key)
         if not groups:
             return []
+        if len(groups) == 1:
+            return self._sorted_folder(groups[0]).copy()
         ticked_folders = {e.path for f in groups for e in self._ticks[f].values() if e.is_dir}
         out: list[LocalEntry] = []
         for f in groups:

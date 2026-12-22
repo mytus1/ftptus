@@ -221,6 +221,10 @@ for theme_name in ("dark", "light"):
               w.download_bar.download_button.is_primary()
               and not w.local_pane.action_bar.upload_button.is_primary())
         if width == 1440:
+            check("the download destination stays visible next to the action",
+                  w.download_bar.target.isVisible()
+                  and w.download_bar.target.fullText() == f"To {w.local_pane.current_folder()}"
+                  and w.download_bar.target.geometry().right() < w.download_bar.download_button.x())
             w.local_pane.tick("holiday.mkv")
             w.local_pane.tick("notes.txt")
             pump(0.2)
@@ -231,6 +235,10 @@ for theme_name in ("dark", "light"):
             check(f"[{theme_name}] the primary button's icon is drawn in its text colour",
                   ic.icon_colour() == theme.colors(ic.palette()).accent_text)
             shots.append(snap(w, f"main-both-ticked-{theme_name}", settle=0.5))
+            w.browser.check_entry("notes.txt")
+            check("another server tick makes Download primary again",
+                  w.download_bar.download_button.is_primary()
+                  and not w.local_pane.action_bar.upload_button.is_primary())
             # the transfers list, scrolled to the uploads
             w.downloads.view.scrollToBottom()
             shots.append(snap(w, f"main-transfers-uploads-{theme_name}", settle=0.4))
@@ -531,6 +539,11 @@ def download_checks() -> None:
           w.notice.text.text() == "Another download is already called “Same.mkv”, so this one "
           "will be saved as “Same (2).mkv”.", w.notice.text.text())
     check("…in plain text", w.notice.text.textFormat() == Qt.PlainText)
+    prior = by_name["New.mkv"]
+    prior.host, prior.phase = "other.example.com", Phase.PAUSED
+    w.browser.download_requested.emit([entry("New.mkv")])
+    check("a different server's paused download keeps its name and stays paused",
+          prior.phase is Phase.PAUSED and local(w.manager.jobs[-1]) == "New (2).mkv")
     n = len(w.manager.jobs)
     w.browser.download_requested.emit([entry("bad\nname.mkv"), entry("..")])
     check("unsafe names are refused", len(w.manager.jobs) == n)
@@ -656,7 +669,7 @@ def connection_checks() -> None:
     w.backend._root_path, w.backend._ready = "/", True
     w.backend.connected.emit("Signed in with a password")
     check("the new connection's news is taken", w.browser.current_path() == "/")
-    check("the header names FTP plainly", "FTP, not encrypted" in w.header.subtitle.text())
+    check("the header names FTP plainly", w.header.protocol.text() == "FTP, not encrypted")
     close(w)
 
 
@@ -1089,7 +1102,7 @@ def tab_order_checks() -> None:
         return next((i for i, (_n, r) in enumerate(regions) if widget is r or r.isAncestorOf(widget)),
                     -1)
 
-    start = w.header.settings_button
+    start = w.header.switcher
     start.setFocus(Qt.TabFocusReason)
     pump(0.05)
     seen, order = [], []
@@ -1128,13 +1141,19 @@ def servers_checks() -> None:
     first = settings.current_server
     check("the server in use is saved", len(settings.servers) == 1 and bool(first))
     check("the server name under the title opens the Servers menu",
-          w.header.subtitle.text().endswith("▾") and w.header._switchable)
+          w.header.switcher.isEnabled() and w.header._switchable
+          and w.header.switcher.focusPolicy() & Qt.TabFocus)
+    QTest.keyClick(w.header.switcher, Qt.Key_Space)
+    check("Space opens the server switcher", w.servers_menu.isVisible())
+    w.servers_menu.hide()
     w._rebuild_servers_menu()
     texts = [a.text() for a in w.servers_menu.actions() if not a.isSeparator()]
     check("menu: the saved server (ticked), Add a server…, Edit servers…",
           texts == ["user on sftp.example.com", "Add a server…", "Edit servers…"]
           and w.servers_menu.actions()[0].isChecked(), str(texts))
     # another server, chosen from the menu
+    first_attempt = w._attempt
+    w._save_password_once_connected = True
     w.manager.set_password("secret-for-the-first")
     resets = []
     real_reset = w.browser.reset
@@ -1144,13 +1163,18 @@ def servers_checks() -> None:
                                  name="Backups <b>&</b>")
     w._rebuild_servers_menu()
     next(a for a in w.servers_menu.actions() if a.data() == second).trigger()
+    w._scan.finished.emit(first_attempt, False, "", "Cancelled")
+    w._cert_fetch.finished.emit(first_attempt, False, None, "Cancelled")
+    check("a switch discards old identity checks and the remember choice",
+          w._attempt != first_attempt and w.banner.isHidden()
+          and not w._save_password_once_connected)
     check("switching uses the chosen server", (settings.current_server, settings.host,
           settings.protocol, settings.user) == (second, "ftp.example.com", "ftps", "anna"))
     check("…forgets the old server's password and files, then connects",
           w.manager._password is None and resets == [True] and connects == ["ftp.example.com"],
           f"{w.manager._password!r} {resets} {connects}")
     check("…and the header names it by its own name, as plain text",
-          w.header.subtitle.text().startswith("Backups <b>&</b> · FTPS")
+          w.header.subtitle.fullText() == "Backups <b>&</b>" and w.header.protocol.text() == "FTPS"
           and w.header.subtitle.textFormat() == Qt.PlainText, w.header.subtitle.text())
     w._rebuild_servers_menu()
     check("menu items keep a '&' in a name", any(a.text() == "Backups <b>&&</b>"
@@ -1181,7 +1205,7 @@ def servers_checks() -> None:
     w._forget_server(first)
     check("forgetting the last server leaves nothing set up",
           not settings.is_configured and settings.servers == []
-          and w.header.subtitle.text() == "Not set up yet" and not w.header._switchable)
+          and w.header.subtitle.fullText() == "Not set up yet" and not w.header._switchable)
     close(w)
 
     # the Edit servers dialog, in both themes

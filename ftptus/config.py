@@ -279,7 +279,7 @@ class Settings:
             return cls()
         try:
             raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             log.warning("could not read %s: %s", SETTINGS_FILE, exc)
             _keep_bad_file()
             return cls()
@@ -366,14 +366,20 @@ def _checked_value(name: str, hint, value, default):
     elif hint is int:
         if isinstance(value, float) and value.is_integer():
             value = int(value)
-        elif isinstance(value, str) and value.strip().isdigit():
-            value = int(value.strip())
+        elif isinstance(value, str) and value.strip().isdecimal():
+            try:
+                value = int(value.strip())
+            except ValueError:  # more digits than Python permits
+                pass
         ok = isinstance(value, int) and not isinstance(value, bool)
     elif hint is float:
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) \
             and value == value and value not in (float("inf"), float("-inf"))
         if ok:
-            value = float(value)
+            try:
+                value = float(value)
+            except OverflowError:
+                ok = False
     elif hint is str:
         ok = isinstance(value, str)
     elif typing.get_origin(hint) is list:

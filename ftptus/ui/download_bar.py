@@ -45,16 +45,17 @@ from PySide6.QtWidgets import (
 from .. import fsinfo, kiofuse, places
 from ..fsinfo import HEADROOM
 from ..humanize import friendly_size
+from ..localfs import shown_name
 from ..paths import DEFAULT_STAGING
 from .theme import L, M, RADIUS_SM, S, XS, Colors, colors, contrast, font, mix, set_role
-from .widgets import ActionButton, choose_folder, icon, label, plain_tooltip
+from .widgets import ActionButton, TransferTarget, choose_folder, icon, label, plain_tooltip
 
 if TYPE_CHECKING:
     from ..sftp import RemoteEntry
 
 log = logging.getLogger(__name__)
 
-NOTHING_SELECTED = "Nothing selected — tick files or folders to download"
+NOTHING_SELECTED = "Tick items to download"
 NOT_CONNECTED = "Connect to the server to choose files"
 OFFLINE_PROBLEM = "Not connected to the server"
 
@@ -215,7 +216,8 @@ def _size_of(entry: RemoteEntry, sizes: dict[str, int]) -> int | None:
     return max(0, int(entry.size))
 
 
-def summarize(entries: list[RemoteEntry], sizes: dict[str, int] | None = None
+def summarize(entries: list[RemoteEntry], sizes: dict[str, int] | None = None, *,
+              single_folder: bool = False
               ) -> tuple[str, int, bool]:
     """(plain-words summary, known total bytes, whether some folders are unmeasured).
 
@@ -226,7 +228,7 @@ def summarize(entries: list[RemoteEntry], sizes: dict[str, int] | None = None
     sizes = sizes or {}
     if not entries:
         return NOTHING_SELECTED, 0, False
-    known: list[RemoteEntry] = []
+    known_is_dir = False
     known_total = 0
     unmeasured = 0
     for entry in entries:
@@ -235,9 +237,10 @@ def summarize(entries: list[RemoteEntry], sizes: dict[str, int] | None = None
             unmeasured += 1
             continue
         known_total += size
-        known.append(entry)
+        known_is_dir = entry.is_dir
 
-    folders = len({_parent(e.path) for e in entries})
+    known = len(entries) - unmeasured
+    folders = 1 if single_folder else len({_parent(e.path) for e in entries})
     if folders > 1:
         count = f"{len(entries)} items in {folders} folders"
         if not known:
@@ -247,14 +250,12 @@ def summarize(entries: list[RemoteEntry], sizes: dict[str, int] | None = None
             return f"{count} · {size_txt} so far (measuring…)", known_total, True
         return f"{count} · {size_txt}", known_total, False
 
-    def count_of(items: list[RemoteEntry]) -> str:
-        if len(items) == 1:
-            return "1 folder" if items[0].is_dir else "1 file"
-        return f"{len(items)} items"
-
     parts = []
     if known:
-        parts.append(f"{count_of(known)} · {friendly_size(known_total)}")
+        count = f"{known} items"
+        if known == 1:
+            count = "1 folder" if known_is_dir else "1 file"
+        parts.append(f"{count} · {friendly_size(known_total)}")
     if unmeasured:
         folders_txt = "1 folder" if unmeasured == 1 else f"{unmeasured} folders"
         parts.append(f"{folders_txt} (measuring…)")
@@ -967,6 +968,8 @@ class _FitLabel(QLabel):
 
     def _refit(self) -> None:
         shown = elide_words(self.fontMetrics(), _keep_together(self._full), max(0, self.width()))
+        if self._full in (NOTHING_SELECTED, "Tick items to upload") and shown.endswith("…"):
+            shown = elide_words(self.fontMetrics(), "Tick items", max(0, self.width()))
         if shown != super().text():
             super().setText(shown)
 
@@ -1143,6 +1146,7 @@ class DownloadBar(QFrame):
 
         # Left: the summary and Clear.
         self.summary = _FitLabel(self)
+        self.target = TransferTarget(self)
         self.clear_button = _LinkButton("Clear", self)
         self.clear_button.setToolTip("Untick everything you've ticked, in every folder")
         self.clear_button.setAccessibleName("Clear selection")
@@ -1412,6 +1416,10 @@ class DownloadBar(QFrame):
             place(self.clear_button, x, p.clear, self.clear_button.sizeHint().height())
             x += p.clear
 
+        target = (self.picker.destination() if self._entries and self._connected
+                  and not self._show_destination and not self._chip_wanted else "")
+        self.target.fit(shown_name(target) if target else "", x + L, right_edge - M)
+
         # The problem sits just before "Save to", in whatever room is left.
         link = self.picker.settings_button
         wording = "Change preparation folder…" if p.link == "long" else self.SHORT_LINK
@@ -1510,7 +1518,7 @@ class DownloadBar(QFrame):
             elif self._show_destination:
                 where = place.title
             else:                   # the folder open in "This computer": its real path
-                where = place.path
+                where = shown_name(place.path)
             n = len(self._entries)
             if n == 1:
                 what = "this folder" if self._entries[0].is_dir else "this file"

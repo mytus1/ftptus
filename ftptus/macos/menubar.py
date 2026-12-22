@@ -74,6 +74,9 @@ def install(window) -> QMenuBar:
         app.installTranslator(words)
         app._ftptus_app_menu_words = words   # once per app, not per window
     bar = QMenuBar(None)
+    # A parentless bar is necessary for the global Mac menu. Arrange for
+    # its actions to be released when the owning window is destroyed.
+    window.destroyed.connect(bar.deleteLater)
     window.mac_menu_bar = bar            # the bar lives as long as the window
     window.mac_menus = _Menus(window, bar)
     return bar

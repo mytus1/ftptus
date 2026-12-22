@@ -44,7 +44,12 @@ def _qt_messages(kind, _context, message) -> None:
 
 qInstallMessageHandler(_qt_messages)
 PY_ERRORS: list[str] = []
-sys.excepthook = lambda kind, value, _tb: PY_ERRORS.append(f"{kind.__name__}: {value}")
+def report_error(kind, value, tb):
+    PY_ERRORS.append(f"{kind.__name__}: {value}")
+    sys.__excepthook__(kind, value, tb)
+
+
+sys.excepthook = report_error
 
 USER, HOST = _harness.USER, _harness.HOST
 CALLS: list[str | None] = []
@@ -466,6 +471,17 @@ def checks() -> None:
     w.apply_to(s)
     check((s.host, s.user, s.port) == ("box.example.com", "alice", 2222),
           "pasted address is split into address, user and port")
+    check(s.remote_root == "/home/alice" and w.advanced.isChecked(),
+          "a pasted start folder is visible and saved")
+    w = wizard(nothing)
+    w.show_details()
+    w.address.setText("sftp://user:ignored@[2001:db8::1]:2222/Team%20Files")
+    check(w.validate() and w.address.text() == "[2001:db8::1]" and w.port.text() == "2222"
+          and w.user.text() == "user" and w.folder.text() == "/Team Files",
+          "bracketed IPv6, no inline password and an encoded folder")
+    w.folder.setText("/../a")
+    check(not w.validate() and w.folder_field.error.isVisibleTo(w),
+          "an unusable start folder is explained before connecting")
 
     # Back and Esc
     w = wizard(found)
@@ -539,6 +555,8 @@ def checks() -> None:
     pump(0.05)
     QTest.keyClick(p.password, Qt.Key_Return)
     check(p.isVisible() and p.error.isVisibleTo(p), "empty password: inline message, stays open")
+    check(p.save.isEnabled() and not p.should_save, "Remember needs an explicit choice")
+    p.save.click()
     QTest.keyClicks(p.password, "s3cret")
     check(not p.error.isVisibleTo(p), "typing clears the message")
     p.password.toggle.click()
@@ -646,11 +664,12 @@ def welcome_checks() -> None:
 
     w = SetupWizard(Settings(), first_run=True, rclone_reader=nothing)
     words = [lab.text() for lab in w.welcome_page.findChildren(QLabel)]
-    intro = next((t for t in words if t.startswith("Bring ")), "")
+    intro = next((t for t in words if t.startswith("Your computer ")), "")
     sentences = [s for s in intro.replace("?", ".").split(". ") if s]
     check(len(sentences) >= 2 and all(len(s.split()) <= 20 for s in sentences)
-          and "server" in sentences[0] and "interrupted" in intro,
-          f"welcome: the intro is short sentences, not one run-on ({intro!r})")
+          and "computer is on the left" in sentences[0] and "server is on the right" in sentences[0]
+          and "Tick files or folders" in sentences[1] and "transfer" in sentences[1],
+          f"welcome: short directions match both panes and explain ticking ({intro!r})")
 
     for theme_name in ("light", "dark"):
         set_theme(theme_name)
@@ -678,9 +697,9 @@ def welcome_checks() -> None:
         gap = min(132.0, (art.width() - 1) / 4)
         mid_x = (art.width() - 1) / 2 + 0.5
         x0, x1 = mid_x - gap + radius + 14, mid_x + gap - radius - 14
-        heads = {"to this computer (top, pointing right)": inked(x1 - 1, cy - 7)
+        heads = {"to the server (top, pointing right)": inked(x1 - 1, cy - 7)
                  and inked(x1 - 6, cy - 12.5),
-                 "to the server (bottom, pointing left)": inked(x0 + 1, cy + 7)
+                 "to this computer (bottom, pointing left)": inked(x0 + 1, cy + 7)
                  and inked(x0 + 6, cy + 12.5)}
         check(all(heads.values()),
               f"[{theme_name}] welcome picture: arrows both ways {heads}")

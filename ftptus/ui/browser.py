@@ -378,7 +378,13 @@ def _fit_name_column(view: QTreeView) -> None:
     header = view.header()
     for _ in range(3):
         view._refit = False
-        plan = plan_columns(view.viewport().width(), view.name_need(), view.column_widths())
+        widths = view.column_widths()
+        plan = plan_columns(view.viewport().width(), view.name_need(), widths)
+        # At large text sizes a narrow pane can leave only four letters of
+        # each filename. Keep enough to distinguish names. The size is also
+        # available in the tooltip and the accessible description.
+        if plan.date_hidden and plan.name - widths.gutter < 10 * view.fontMetrics().averageCharWidth():
+            plan = plan._replace(name=max(_NAME_MIN, view.viewport().width() - plan.open), size=0)
         view.plan = plan
         if (header.isSectionHidden(COL_DATE) == plan.date_hidden
                 and header.sectionSize(COL_SIZE) == plan.size
@@ -389,7 +395,9 @@ def _fit_name_column(view: QTreeView) -> None:
         try:
             view.open_width = plan.open
             header.setSectionHidden(COL_DATE, plan.date_hidden)
-            header.resizeSection(COL_SIZE, plan.size)
+            header.setSectionHidden(COL_SIZE, not plan.size)
+            if plan.size:
+                header.resizeSection(COL_SIZE, plan.size)
             if not plan.date_hidden:
                 header.resizeSection(COL_DATE, plan.date)
             header.resizeSection(COL_OPEN, plan.open)
@@ -418,6 +426,9 @@ def leave_auto_columns(view: QTreeView) -> None:
     if header.isSectionHidden(COL_DATE):
         was, view._sizing = view._sizing, True
         try:
+            if header.isSectionHidden(COL_SIZE):
+                header.setSectionHidden(COL_SIZE, False)
+                header.resizeSection(COL_SIZE, view.column_widths().size_short)
             header.setSectionHidden(COL_DATE, False)
             header.resizeSection(COL_DATE, view.column_widths().date_short)
         finally:
@@ -762,6 +773,8 @@ class _EntryModel(QAbstractTableModel):
                 return self.date_text(i)
             return "Open" if e.is_dir and role == Qt.AccessibleTextRole else ""
         if col == COL_NAME:
+            if role == Qt.AccessibleDescriptionRole:
+                return self.size_text(e)
             if role == Qt.CheckStateRole:
                 return self.check_state(e).value
             if role == Qt.DecorationRole:
@@ -892,9 +905,10 @@ class _TickHeader(QHeaderView):
         return f
 
     def paintSection(self, painter: QPainter, rect: QRect, logical: int) -> None:  # noqa: N802
+        c = colors(self.palette())
+        painter.fillRect(rect, mix(c.surface, c.window, 0.60))
         if logical == COL_OPEN:
             return
-        c = colors(self.palette())
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
         f = self._font()
@@ -1019,7 +1033,7 @@ class FileList(QTreeView):
         self.setAcceptDrops(True)
         self.setDragEnabled(False)          # dragging out is done by hand (drag_requested)
         self.setDropIndicatorShown(False)
-        self.setAccessibleName("Files and folders")
+        self.setAccessibleName("Files and folders on the server")
         # Name, Size and Modified can be resized by dragging their edges (a
         # double-click fits one to its contents).  Until the user does, Name
         # takes whatever room the others leave ("auto"); after that their
@@ -1160,7 +1174,10 @@ class FileList(QTreeView):
             data = json.loads(state) if state else None
             raw = QByteArray.fromBase64(data["header"].encode("ascii"))
             auto = bool(data.get("auto", True))
-        except (TypeError, ValueError, KeyError, AttributeError, UnicodeError):
+        except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
+            return
+        from .downloads_panel import header_state_is_valid
+        if not header_state_is_valid(bytes(raw), len(_HEADERS)):
             return
         header = self.header()
         self._sizing = True
@@ -2177,11 +2194,16 @@ class _Field(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WA_Hover)
-        self.setFixedHeight(_FIELD_HEIGHT)
+        self.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
         self.body = QHBoxLayout(self)
         self.body.setContentsMargins(XS + 2, 2, XS, 2)
         self.body.setSpacing(XS)
         QApplication.instance().focusChanged.connect(self._focus_moved)
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.FontChange:
+            self.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
 
     def _holds(self, widget) -> bool:
         return widget is not None and (widget is self or self.isAncestorOf(widget))
@@ -2193,16 +2215,14 @@ class _Field(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802
         c = colors(self.palette())
         focused = self._holds(QApplication.focusWidget())
-        if focused:
-            border = c.accent
-        elif self.underMouse() and self.isEnabled():
+        if self.underMouse() and self.isEnabled():
             border = mix(c.border, c.text, 0.22)
         else:
             border = c.border
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        if self.hasFocus():
-            # The box itself has the keyboard (breadcrumbs, not typing): a ring.
+        if focused:
+            # Use the same visible ring for the breadcrumb and the editor.
             p.setPen(QPen(c.focus, 2))
             inset = 1.0
         else:
@@ -2239,6 +2259,26 @@ class _PathEdit(QLineEdit):
 
 class _FilterEdit(QLineEdit):
     leave_down = Signal()    # Down / Enter: carry on in the list
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFrame(False)
+        self.setAccessibleName("Search the server folder")
+        self.setAccessibleDescription("Filter by name. Press Down to move to the results.")
+        self.setToolTip(f"Show only names containing these words ({keys.current().filter_text})")
+        self.setClearButtonEnabled(True)
+        self.addAction(_themed("search", "edit-find"), QLineEdit.LeadingPosition)
+        self.setPlaceholderText("Search this folder")
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # Leave room for the leading magnifier, margins and text cursor.
+        room = self.contentsRect().width() - self.style().pixelMetric(QStyle.PM_SmallIconSize) - 16
+        fm = self.fontMetrics()
+        for phrase in ("Search this folder", "Search", ""):
+            if not phrase or fm.horizontalAdvance(phrase) <= room:
+                self.setPlaceholderText(phrase)
+                break
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key_Escape and self.text():
@@ -2994,7 +3034,7 @@ class BrowserPanel(QWidget):
 
     listing_requested = Signal(str, bool)   # (path, refresh)
     size_requested = Signal(list)           # [folder paths] to measure
-    selection_changed = Signal(list)        # [RemoteEntry] ticked, in every folder
+    selection_changed = Signal(object)      # [RemoteEntry] ticked, in every folder
     download_requested = Signal(list)       # [RemoteEntry] from the right-click menu
     connect_requested = Signal()            # "Connect" in the not-connected state
     upload_dropped = Signal(list, str)      # [local paths], server folder: dropped to upload
@@ -3215,12 +3255,6 @@ class BrowserPanel(QWidget):
         self._filter_box.setMinimumWidth(_FILTER_MIN)
         self._filter_box.setMaximumWidth(_FILTER_MAX)
         self._filter = _FilterEdit()
-        self._filter.setFrame(False)
-        self._filter.setPlaceholderText("Search this folder")
-        self._filter.setAccessibleName("Search this folder")
-        self._filter.setToolTip(f"Show only names containing these words ({keys.current().filter_text})")
-        self._filter.setClearButtonEnabled(True)
-        self._filter.addAction(_themed("search", "edit-find"), QLineEdit.LeadingPosition)
         self._filter_box.body.setContentsMargins(2, 1, XS, 1)
         self._filter_box.body.addWidget(self._filter)
         self._btn_refresh = IconButton(_themed("view-refresh"), "Refresh (F5)")

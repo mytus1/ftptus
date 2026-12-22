@@ -1,13 +1,11 @@
-"""The mount table and drives on macOS (inventory items 12, 13; a first cut).
+"""The mount table and drives on macOS.
 
 fsinfo.mounts() reads /proc/self/mountinfo on Linux; here the table comes
 from psutil.disk_partitions(all=True) (getfsstat underneath).  Drives live
 under /Volumes: the boot volume shows up there too, as a link to "/", and is
 left out.
 
-Not done yet (Phase 2): measuring whether exFAT needs staging on macOS,
-read-only NTFS, F_FULLFSYNC, case-insensitive name clashes, folder
-permission (TCC) advice.
+Staging and read-only decisions use the shared fsinfo helpers.
 """
 from __future__ import annotations
 
@@ -41,7 +39,8 @@ def mount_table() -> list[tuple[str, str, str]]:
     except (OSError, RuntimeError) as exc:
         log.warning("could not read the mount table: %s", exc)
         return []
-    return [(p.mountpoint, p.fstype, p.device) for p in parts]
+    return [(os.path.normpath(p.mountpoint), p.fstype.lower(), p.device)
+            for p in parts if p.mountpoint and os.path.isabs(p.mountpoint)]
 
 
 def is_volume(path: str) -> bool:
@@ -54,6 +53,6 @@ def is_volume(path: str) -> bool:
 
 def drive_root(parts: tuple[str, ...]) -> str | None:
     """/Volumes/<name> for a path under it, from the path alone."""
-    if len(parts) >= 3 and parts[1] == "Volumes":
+    if len(parts) >= 3 and parts[:2] == ("/", "Volumes") and parts[2] not in ("", ".", ".."):
         return os.path.join(*parts[:3])
     return None

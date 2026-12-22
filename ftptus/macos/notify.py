@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import logging
 import shutil
-import subprocess
-import threading
 
+from ..notification_worker import NotificationWorker
 from ..validation import _BIDI, _CONTROL
 
 log = logging.getLogger(__name__)
 OSASCRIPT = shutil.which("osascript")
+_worker = NotificationWorker("osascript")
 
 _SCRIPT = (
     "-e", "on run argv",
@@ -48,18 +48,6 @@ def notify(summary: str, body: str = "", urgency: str = "normal", icon: str = "f
     if not OSASCRIPT:
         log.debug("osascript unavailable; dropping notification %r", summary)
         return
-    try:
-        proc = subprocess.Popen(command(summary, body), stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError as exc:
-        log.warning("osascript failed: %s", exc)
-        return
-    threading.Thread(target=_reap, args=(proc,), name="osascript", daemon=True).start()
-
-
-def _reap(proc: subprocess.Popen) -> None:
-    try:
-        proc.wait(timeout=60)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+    combined = command("Transfer updates",
+                       "Open Transfers to review completed items and any problems.")
+    _worker.send(command(summary, body), combined)

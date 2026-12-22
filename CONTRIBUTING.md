@@ -25,9 +25,22 @@ python -m unittest discover -s tests/unit -t .        # unit tests
 for f in tests/previews/*.py; do python3 "$f"; done      # every screen, light and dark
 python3 tests/smoke_gui.py                             # the real window on your desktop
 python3 tests/ftp_e2e.py                               # real window vs local FTP/FTPS servers
+python3 tests/transfer_soak.py 250                     # 2,000 local transfers with byte checks
+QT_SCALE_FACTOR=1.5 python3 tests/previews/accessibility.py
 (cd packaging/arch && ./build.sh)                      # the Linux package (runs the unit tests, and namcap if installed)
 python3 tools/privacy_check.py --history               # no personal details in any commit
 ```
+
+Run the accessibility preview in separate processes with scale factors
+1, 1.5 and 2. It exercises Qt's accessible labels and keyboard focus at
+16-point text. Listen with a screen reader on each target desktop too.
+
+For a trusted package built from the same checkout, run
+`python3 tests/check_package.py PATH_TO_PACKAGE`. It checks the packaged
+source against the working tree. It runs the smoke test from an unpacked
+Arch package on Linux or a Mac zip on macOS without installing either.
+On Linux, checking a Mac zip verifies the archive and reports the native
+test as skipped.
 
 None of them connects to a server outside your computer or touches your own
 settings or files: the app's own files go to a temporary folder of their

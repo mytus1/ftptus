@@ -193,6 +193,8 @@ def list_row_height(font_: QFont | None = None) -> int:
 
 def set_role(widget: QWidget, role: str) -> QWidget:
     """Opt a widget in to one of the stylesheet roles below."""
+    if widget.property("role") == role:
+        return widget
     widget.setProperty("role", role)
     style = widget.style()
     style.unpolish(widget)
@@ -217,6 +219,23 @@ def _readable_on(colour: QColor, background: QColor, toward: QColor,
 def stylesheet(c: Colors) -> str:
     """Rules keyed on the `role` property; unroled widgets stay native."""
     return f"""
+QFrame[role="masthead"] {{
+    background: {_rgb(c.surface)};
+    border: none;
+    border-bottom: 1px solid {_rgb(c.border)};
+}}
+QLabel[role="app-icon"] {{
+    background: {_rgb(c.primary)};
+    border-radius: 8px;
+}}
+QPushButton[role="server-switch"] {{
+    background: {_rgb(c.window)};
+    border: 1px solid {_rgb(c.border)};
+    border-radius: {RADIUS_SM}px;
+}}
+QPushButton[role="server-switch"]:hover {{ background: {_rgb(c.accent_soft)}; }}
+QPushButton[role="server-switch"]:focus {{ border: 2px solid {_rgb(c.focus)}; }}
+QPushButton[role="server-switch"]:disabled {{ background: transparent; border: none; }}
 QFrame[role="card"] {{
     background: {_rgb(c.surface)};
     border: 1px solid {_rgb(c.border)};
@@ -268,9 +287,9 @@ QPushButton[role="toast-action"] {{
 QPushButton[role="toast-action"]:hover {{ text-decoration: underline; }}
 QFrame[role="divider"] {{ background: {_rgb(c.border)}; border: none; }}
 QLabel[role="muted"] {{ color: {_rgb(c.muted)}; }}
-QLabel[role="danger"] {{ color: {_rgb(c.danger)}; }}
-QLabel[role="success"] {{ color: {_rgb(c.success)}; }}
-QLabel[role="warning"] {{ color: {_rgb(c.warning)}; }}
+QLabel[role="danger"] {{ color: {_rgb(_readable_on(c.danger, c.window, c.text))}; }}
+QLabel[role="success"] {{ color: {_rgb(_readable_on(c.success, c.window, c.text))}; }}
+QLabel[role="warning"] {{ color: {_rgb(_readable_on(c.warning, c.window, c.text))}; }}
 
 QPushButton[role="primary"] {{
     background: {_rgb(c.primary)};
@@ -284,8 +303,8 @@ QPushButton[role="primary"][kbfocus="true"] {{
     border: 2px solid {_rgb(c.text)};
     padding: 5px 18px;
 }}
-QPushButton[role="primary"]:hover {{ background: {_rgb(c.primary.lighter(106))}; }}
-QPushButton[role="primary"]:pressed {{ background: {_rgb(c.primary.darker(112))}; }}
+QPushButton[role="primary"]:hover {{ background: {_rgb(readable_fill(c.primary.lighter(106), c.accent_text))}; }}
+QPushButton[role="primary"]:pressed {{ background: {_rgb(readable_fill(c.primary.darker(112), c.accent_text))}; }}
 QPushButton[role="primary"]:disabled {{
     background: {_rgb(c.disabled_fill)};
     color: {_rgb(c.muted)};

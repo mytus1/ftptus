@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from ..config import MAX_SERVER_NAME, PROTOCOL_LABELS, server_label
 from .theme import M, S
-from .widgets import SecondaryButton, label
+from .widgets import PrimaryButton, SecondaryButton, label, plain_tooltip
 
 ID_ROLE = Qt.UserRole + 1
 
@@ -45,8 +45,7 @@ class ServersDialog(QDialog):
 
         lay = QVBoxLayout(self)
         lay.setSpacing(M)
-        intro = label("Servers you've set up. Switch between them from the server name "
-                      "under FTPtus, or from ☰ › Servers.", "body", "muted")
+        intro = label("Saved servers", "heading")
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.PlainText)
         lay.addWidget(intro)
@@ -63,7 +62,7 @@ class ServersDialog(QDialog):
 
         buttons = QVBoxLayout()
         buttons.setSpacing(S)
-        self.connect_button = SecondaryButton("Connect")
+        self.connect_button = PrimaryButton("Connect")
         self.rename_button = SecondaryButton("Rename…")
         self.change_button = SecondaryButton("Change details…")
         self.remove_button = SecondaryButton("Forget…")
@@ -96,7 +95,7 @@ class ServersDialog(QDialog):
                 name += " (in use)"
             item = QListWidgetItem(f"{name}\n{server_detail(entry)}")
             item.setData(ID_ROLE, entry["id"])
-            item.setToolTip(server_detail(entry))
+            item.setToolTip(plain_tooltip(server_detail(entry)))
             font = item.font()
             font.setBold(entry["id"] == self.settings.current_server)
             item.setFont(font)

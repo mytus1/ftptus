@@ -7,8 +7,7 @@ import time
 
 import shiboken6
 from PySide6.QtCore import (
-    Property, QEasingCurve, QEvent, QObject, QPropertyAnimation, QRect, QRectF, QSize, Qt,
-    QTimer, Signal,
+    QEasingCurve, QEvent, QObject, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
@@ -134,6 +133,29 @@ def label(text: str = "", kind: str = "body", role: str | None = None,
 
 
 # ---- surfaces -------------------------------------------------------------
+class TransferTarget(ElidedLabel):
+    """The destination beside an enabled action, when there's room for it."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent=parent)
+        set_role(self, "muted")
+        self.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.hide()
+
+    def fit(self, path: str, left: int, right: int) -> None:
+        # Don't show a fragment which could be mistaken for another destination.
+        w = right - left
+        if not path or w < self.fontMetrics().horizontalAdvance("To …/Downloads"):
+            self.hide()
+            return
+        self.setGeometry(left, 0, w, self.parentWidget().height())
+        text = f"To {path}"
+        if text != self.fullText():
+            self.setText(text)
+            self.setAccessibleName(text)
+        self.show()
+
+
 class Card(QFrame):
     """A rounded surface.  `hoverable` lightens it under the pointer."""
 
@@ -500,7 +522,7 @@ class StatusPill(QWidget):
         self._kind = kind
         self._angle = 0
         self._timer = QTimer(self)
-        self._timer.setInterval(16)
+        self._timer.setInterval(33)
         self._timer.timeout.connect(self._spin)
         self.setFont(font("strong"))
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -509,7 +531,7 @@ class StatusPill(QWidget):
     def set_status(self, text: str, kind: str) -> None:
         self._text, self._kind = text, kind
         self.setAccessibleName(text)
-        if kind == "busy":
+        if kind == "busy" and self.isVisible():
             self._timer.start()
         else:
             self._timer.stop()
@@ -522,8 +544,17 @@ class StatusPill(QWidget):
     def kind(self) -> str:
         return self._kind
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._kind == "busy":
+            self._timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._timer.stop()
+        super().hideEvent(event)
+
     def _spin(self) -> None:
-        self._angle = (self._angle + 6) % 360
+        self._angle = (self._angle + 12) % 360
         self.update()
 
     def sizeHint(self) -> QSize:  # noqa: N802
@@ -633,19 +664,14 @@ class ProgressBar(QWidget):
         self._tone = "accent"
         self.setFixedHeight(height)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._anim = QPropertyAnimation(self, b"shown", self)
+        self._anim = QVariantAnimation(self)
+        self._anim.valueChanged.connect(self._set_shown)
         self._anim.setDuration(450)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
-
-    # animated property
-    def _get_shown(self) -> float:
-        return self._shown
 
     def _set_shown(self, v: float) -> None:
         self._shown = v
         self.update()
-
-    shown = Property(float, _get_shown, _set_shown)
 
     def set_value(self, value: float | None, animate: bool = True) -> None:
         if value is None:
@@ -659,7 +685,7 @@ class ProgressBar(QWidget):
         _SweepClock.get().discard(self)
         was_indeterminate = self._target is None
         self._target = value
-        if self._anim.state() == QPropertyAnimation.Running and self._anim.endValue() == value:
+        if self._anim.state() == QVariantAnimation.Running and self._anim.endValue() == value:
             return                            # already gliding there
         self._anim.stop()
         if (animate and not was_indeterminate and self.isVisible()
@@ -727,7 +753,7 @@ class Spinner(QWidget):
         self._angle = 0
         self.setFixedSize(size, size)
         self._timer = QTimer(self)
-        self._timer.setInterval(16)
+        self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -739,7 +765,7 @@ class Spinner(QWidget):
         super().hideEvent(event)
 
     def _tick(self) -> None:
-        self._angle = (self._angle + 6) % 360
+        self._angle = (self._angle + 12) % 360
         self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802

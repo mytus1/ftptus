@@ -13,7 +13,7 @@ Public API (for the window)
 
     class LocalPane(QWidget):
         folder_changed = Signal(str)       # the folder open now (absolute path)
-        selection_changed = Signal(list)   # [str] absolute paths ticked, in every folder
+        selection_changed = Signal(object) # [str] absolute paths ticked, in every folder
         upload_requested = Signal(list)    # [str] absolute paths to upload (Upload button,
                                            #   right-click menu); the window clears the
                                            #   ticks with clear_ticks() once queued
@@ -152,6 +152,7 @@ from .theme import (
     L, M, RADIUS_SM, S, XS, colors, font, list_row_height, mix, set_role,
 )
 from .widgets import (
+    TransferTarget,
     choose_folder,
     OWN_HIGHLIGHT, ActionButton, Card, IconButton, Spinner, icon, label, plain_tooltip,
 )
@@ -181,7 +182,7 @@ _BIG = 2000                # rows above which the list is repainted rather than 
 _HUGE = 20_000             # rows above which typing in the filter waits for a pause
 _FILTER_PAUSE_MS = 180
 _FOLDER_TIP = "Tick the box to upload it · double-click to open"
-NOTHING_TICKED = "Nothing selected — tick files or folders to upload"
+NOTHING_TICKED = "Tick items to upload"
 
 
 # ---- work off the GUI thread ---------------------------------------------------
@@ -625,6 +626,8 @@ class _LocalModel(QAbstractTableModel):
                 return self.date_text(index.row())
             return "Open" if e.is_dir and role == Qt.AccessibleTextRole else ""
         if col == COL_NAME:
+            if role == Qt.AccessibleDescriptionRole:
+                return self.size_text(e)
             if role == Qt.CheckStateRole:
                 return self.check_state(e).value
             if role == Qt.DecorationRole:
@@ -887,7 +890,7 @@ class _LocalList(QTreeView):
             data = json.loads(state) if state else None
             raw = QByteArray.fromBase64(data["header"].encode("ascii"))
             auto = bool(data.get("auto", True))
-        except (TypeError, ValueError, KeyError, AttributeError, UnicodeError):
+        except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
             return False
         # Qt trusts what restoreState() reads; a damaged state can crash it.
         if not header_state_is_valid(bytes(raw), len(_HEADERS)):
@@ -1489,7 +1492,8 @@ class _PlacesButton(QToolButton):
         return QSize(w, max(30, fm.height() + 12))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return self.sizeHint()
+        # Allow the place name to elide before clipping the pane title.
+        return QSize(2 * self.PAD + self.ICON + self.GAP + self.ARROW, self.sizeHint().height())
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._keyboard_focus = event.reason() in _KEYBOARD_REASONS
@@ -1553,6 +1557,8 @@ class _ActionBar(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.summary = _FitLabel(self)
+        self.target = TransferTarget(self)
+        self.upload_path = ""
         self.clear_button = _LinkButton("Clear", self)
         self.clear_button.setToolTip("Untick everything you've ticked, in every folder")
         self.clear_button.setAccessibleName("Clear selection")
@@ -1611,6 +1617,8 @@ class _ActionBar(QWidget):
         if clear_w:
             place(self.clear_button, self.PAD_LEFT + sw + self.CLEAR_GAP, clear_w,
                   self.clear_button.sizeHint().height())
+        left = self.PAD_LEFT + sw + (self.CLEAR_GAP + clear_w if clear_w else 0)
+        self.target.fit(self.upload_path if self._has_ticks else "", left + L, x - M)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -1635,7 +1643,8 @@ class LocalPane(QWidget):
     """The folders on this computer (see the module docstring for the API)."""
 
     folder_changed = Signal(str)
-    selection_changed = Signal(list)
+    # Send the fresh Python list directly, avoiding a QVariant per selected path.
+    selection_changed = Signal(object)
     upload_requested = Signal(list)
     download_dropped = Signal(bytes)
     show_hidden_changed = Signal(bool)
@@ -1748,7 +1757,7 @@ class LocalPane(QWidget):
         head.addWidget(self.places_button, 0, Qt.AlignVCenter)
         head_box = QWidget()
         head_box.setLayout(head)
-        head_box.setFixedHeight(_FIELD_HEIGHT)
+        head_box.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
         outer.addWidget(head_box)
         self._head_layout, self._head_box = head, head_box
         self._compact = False
@@ -1768,12 +1777,7 @@ class LocalPane(QWidget):
         self._filter_box.setMinimumWidth(_PANE_FILTER_MIN)
         self._filter_box.setMaximumWidth(_PANE_FILTER_MAX)
         self._filter = _FilterEdit()
-        self._filter.setFrame(False)
-        self._filter.setPlaceholderText("Search this folder")
-        self._filter.setAccessibleName("Search this folder")
-        self._filter.setToolTip(f"Show only names containing these words ({keys.current().filter_text})")
-        self._filter.setClearButtonEnabled(True)
-        self._filter.addAction(_themed("search", "edit-find"), QLineEdit.LeadingPosition)
+        self._filter.setAccessibleName("Search the folder on this computer")
         self._filter_box.body.setContentsMargins(2, 1, XS, 1)
         self._filter_box.body.addWidget(self._filter)
         self._btn_refresh = IconButton(_themed("view-refresh"), "Refresh (F5)")
@@ -1876,6 +1880,9 @@ class LocalPane(QWidget):
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
+        if event.type() == QEvent.FontChange and hasattr(self, "_head_box"):
+            self._head_box.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
+            self._fit_header()
         if event.type() in (QEvent.PaletteChange, QEvent.StyleChange):
             if hasattr(self, "_state"):
                 self._refresh_head_icon()
@@ -1884,8 +1891,18 @@ class LocalPane(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        self._fit_header()
         self._fit_path_row()
         self._place_drop_hint()
+
+    def _fit_header(self) -> None:
+        """Show a whole free-space figure or put it in the Places description."""
+        space = self.free_label
+        need = (XS + self._head_icon.width() + self._title.sizeHint().width()
+                + space.sizeHint().width() + self.places_button.minimumSizeHint().width()
+                + 3 * S + self.fontMetrics().horizontalAdvance("…"))
+        space.setVisible(bool(space.text()) and self.width() >= need)
+        self.places_button.setAccessibleDescription(space.accessibleName())
 
     def _fit_path_row(self) -> None:
         """A narrow pane: the search box gives way before the current
@@ -2407,7 +2424,7 @@ class LocalPane(QWidget):
             self._model.set_size(path, int(total), bool(complete), mtime)
         else:
             self._model.set_measuring([path], False)
-        if any(e.path == path for e in self._sel.raw()):
+        if self._sel.is_ticked(path):
             self._update_summary()
 
     def _emit_selection(self) -> None:
@@ -2488,7 +2505,8 @@ class LocalPane(QWidget):
         if not entries:
             self.action_bar.set_summary(NOTHING_TICKED, False, NOTHING_TICKED)
             return
-        text, _total, _partial = summarize(entries, self._model.sizes)
+        text, _total, _partial = summarize(entries, self._model.sizes,
+                                           single_folder=not self._sel.spans_folders())
         names = [shown_name(e.name) for e in entries[:12]]
         if len(entries) > 12:
             names.append(f"and {len(entries) - 12} more")
@@ -2501,7 +2519,7 @@ class LocalPane(QWidget):
             lab.setText("")
             lab.setToolTip("")
             lab.setAccessibleName("")
-            lab.hide()
+            self._fit_header()
             return
         text = f"{friendly_size(free)} free"
         where = "this computer's drive" if drive in ("", "This computer") else shown_name(drive)
@@ -2509,7 +2527,7 @@ class LocalPane(QWidget):
         lab.setText(text)
         lab.setToolTip(plain_tooltip(tip))
         lab.setAccessibleName(f"{text} on {where}")
-        lab.show()
+        self._fit_header()
 
     def _update_upload(self, entries: list[LocalEntry] | None = None) -> None:
         b = self.action_bar.upload_button
@@ -2531,6 +2549,8 @@ class LocalPane(QWidget):
                     else f"these {n} items")
             tip = f"Upload {what} to {target} on the server"
         b.setEnabled(not reason)
+        self.action_bar.upload_path = shown_name(target) if target else ""
+        self.action_bar._relayout()
         shown = f"{tip} ({self.shortcut_hint})" if self.shortcut_hint and not reason else tip
         b.setToolTip(plain_tooltip(shown_name(shown)))
         b.setAccessibleDescription(shown_name(tip))

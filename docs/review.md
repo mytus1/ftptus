@@ -1,0 +1,151 @@
+# FTPtus desktop review
+
+The highest priority was making it easy to answer three questions before
+transferring anything. Which server am I on? What did I select? Where will
+it go? The native Qt panes already put the two folders side by side, support
+keyboard navigation and handle very large directories. Keeping them preserves
+those benefits while leaving room for clearer feedback.
+
+[Light theme](images/screenshot-light.png) · [Dark theme](images/screenshot-dark.png) · [Large text](images/large-type.png)
+
+## Findings and decisions
+
+| Priority | What needed attention | Change and trade-off |
+| --- | --- | --- |
+| High | Switching servers while signing in could leave an earlier identity check or a retry outstanding. | Tie identity checks to their connection attempt. Cancel delayed reconnects on switch and shutdown. Discard old password lookups and the previous choice to save a password. |
+| High | Two servers can supply the same name to the same folder. | Reserve local download names across the queue. Resume a matching job only for the same account and server. This can keep a name reserved while a transfer is paused. |
+| High | A long account name competed with the FTP warning. Saving passwords was preselected when available. | Keep the protocol next to connection status. Saving a new password requires a tick. Existing saved passwords remain available. Pasted addresses ignore embedded passwords and can fill a blank start folder. |
+| High | At 900 pixels the search prompt and upload hint were clipped. The server menu relied on a mouse click. | Adapt the search prompt to the available width, shorten hints and give the server switcher keyboard focus and an accessible name. Keep the arrow visible when the account is shortened. |
+| Medium | Setup reversed the panes. With both sides ticked, the accent could stay on the wrong action. | Match the illustration to the window. Highlight the side whose selection grew most recently. Show the destination beside the action when space permits. Selection totals and space warnings take priority. |
+| Medium | People had to discover the row controls by hovering or selecting. | Keep Pause, Resume and Try again visible. Finished rows show their shortcuts on hover or selection to reduce visual clutter. Text accompanies progress and connection colours. |
+| Medium | Queue insertion repeatedly numbered the entire queue. Large selections repeatedly derived folders from paths. | Assign the next position on append, combine bursts of position changes and reuse the folder grouping. Index existing jobs once when preparing a batch. |
+| Medium | Idle polling, frequent animation updates and an unfinished verbose log line could consume resources without useful screen updates. | Check an idle queue every 30 seconds. Add and resume trigger immediate checks. Keep one-second polling for waiting, scheduled or active work. Stop hidden status animation and animate at roughly 30 fps. Omit log lines over 64 KiB as a whole. |
+| Medium | A damaged saved file or failed log write could interrupt startup or transfer preparation. | Recover usable entries, fall back to defaults for invalid numbers, preserve unreadable JSON for inspection and explain log write failures. |
+
+## Measurements
+
+Three alternating runs per revision on the same Linux desktop, using
+synthetic data and offscreen Qt. The baseline was commit `16651cd`.
+Times below are medians. Other tests were running, so the elapsed times
+will vary with system load.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Append 2,000 waiting transfers to an empty panel | 2.75 s | 0.24 s |
+| Full position recalculations during that batch | 2,000 | 0 |
+| Tick 98,000 files in a 100,000-entry local listing | 528 ms | 382 ms |
+
+The panel measurement starts with prebuilt jobs and a stopped scheduler.
+It includes appending each job, emitting its addition, settling positions
+and processing Qt events. The local timing comes from `run_timing()` in
+`tests/previews/local_pane.py`. These measure interface work. They cannot
+predict network throughput, peak memory or battery life.
+
+## Second pass
+
+### Opening a saved queue
+
+A scan of a partially downloaded directory used to run on the interface
+thread for every unfinished download. The window now shows the saved
+rows and starts up to two background workers. A resumed download waits
+for its own measurement before calculating required space. Other ready
+jobs can start. Reloading or closing cancels the old batch, and a removed
+job ignores a late result. A resume keeps the old preparation path until
+the app checks whether it contains partial data.
+
+In a synthetic experiment, 24 unfinished folders held 100 files each. A
+40 ms delay per folder simulated slow storage. Across three paired runs,
+median time to return from queue loading was 971 ms synchronously and
+0.88 ms with background measurement. All 24 counts were correct after
+about 494 ms. This measures queue loading on a local disk with injected
+latency. The window still reads the queue file and performs routine cleanup
+synchronously. A share stuck on an operating system call can occupy a worker
+until it responds.
+
+### Larger text and assistive technology
+
+At 900 pixels wide with 16-point text, the title and free-space label
+collided, and the transfer action covered part of the speed figure. The
+revised layout keeps the title legible, lets the place name shorten and
+reserves space at the right edge of the scrolling transfers table. In
+automatic mode the Size column can step aside when only a few letters
+would fit. The size remains available in tooltips and the file's accessible
+description. Widening the pane restores the column.
+
+The two search controls have distinct accessible names. Connection errors
+and temporary messages expose their full text to Qt accessibility and
+send alerts without moving focus. The preview checks these names, keyboard
+navigation, destination descriptions and resizing at 100%, 150% and 200%
+scaling. Hearing actual speech still requires a screen reader.
+
+### Resource use
+
+The loopback test transferred 2,000 files of 512 KiB in 250 batches.
+Each batch uploaded four files and downloaded four, compared all the bytes
+and cleared the finished jobs. Detailed logging alternated between on and
+off. The test checked for retained process, pipe and log entries after each
+batch. The controller used seven file descriptors and one Python thread
+at every sample between batches. Sampled resident memory ranged from
+64.4 to 66.0 MiB. These figures exclude the server, lftp child processes
+and any peaks between batches. They cover repeated transfers over a short
+interval. They cannot establish long-term memory use over days.
+
+Separately, an offscreen test opened and closed 30 windows with generated
+listings and a stopped scheduler. It rebuilt the server menu 20 times per
+cycle. After cycles 1, 5, 10, 20 and 30, Qt retained zero windows or widgets.
+Python reported one thread and 16 open descriptors each time. The SFTP
+test server now closes its event loop. The shared progress bar uses a
+value animation, removing a Qt property that Python previously reported as
+uncollectable on exit.
+
+### Platform behavior
+
+- Both systems send desktop notifications through a single worker. A
+  backlog of more than eight pending messages becomes one reminder to
+  review Transfers. The list preserves the individual results.
+- On macOS, saved passwords go through the system Keychain backend. The
+  app releases the global menu bar with its window and updates App Nap
+  activity from changed transfers. It also normalizes filesystem names
+  and checks volume paths. Linux tests use stand-ins for native APIs.
+- The Linux wheel excludes the Apple-specific adapters. The Mac build
+  checks for the Cocoa plugin, Keychain support, executable files and
+  application code. Bytecode compilation uses four workers and stops on
+  errors. The archive check compares the packaged Python sources with
+  the working tree.
+
+## Verification and limits
+
+| Check | Result |
+| --- | --- |
+| Arch package unit run | 1,432 tests, 23 skipped, zero failures |
+| UI previews | 13 suites including accessibility, both file panes, setup, settings and transfers |
+| FTP and both FTPS modes on loopback | 142 of 142 checks passed |
+| Local Samba share | 12 of 12 checks passed |
+| Unpacked Arch package on Wayland | 42 of 42 checks passed |
+| Apple Silicon archive built on Linux | 46 arm64 binaries passed individual signature and linkage checks. Archive integrity and source checks passed. |
+
+The first pass incorrectly reported the onboarding suite as passing.
+Its test still expected the old welcome copy, and its error handler hid
+the assertion. The test now checks the pane directions, the explanation
+of ticking items and both arrowheads, and prints unexpected exceptions.
+
+The Linux package checker reports five dependency warnings for runtime
+tools and libraries used by the app. No dependency errors remain. The
+repository privacy check had no custom word list and checked only email
+addresses. The review included defensive data and credential handling.
+It was not a formal security assessment. No production server or personal
+account was used.
+
+## What remains platform-dependent
+
+The Linux-built Mac archive has individually signed binaries. It lacks a
+native whole-bundle signature and notarization. Native checks still needed
+on an Apple Silicon Mac include launch from Finder, Cocoa menus, VoiceOver
+speech, Keychain prompts, desktop notifications, sleep and logout handling,
+and resuming transfers on APFS and mounted shares. The bundled lftp requires
+macOS 15 or newer. On macOS 14 the app needs a compatible local lftp.
+The Linux checks did not include listening with Orca or testing a physical
+drive unplugged during a transfer.
+
+See [the test instructions](../CONTRIBUTING.md) for the package smoke test,
+the large-text preview and the repeatable local transfer test.

@@ -13,14 +13,14 @@ from __future__ import annotations
 import html
 import logging
 import shutil
-import subprocess
 import sys
-import threading
 
 from . import APP_TITLE
+from .notification_worker import NotificationWorker
 
 log = logging.getLogger(__name__)
 NOTIFY_SEND = shutil.which("notify-send")
+_worker = NotificationWorker("notify-send")
 
 # Lets the desktop (e.g. Plasma) attribute notifications to the app's
 # .desktop entry: its name, icon and notification settings.
@@ -49,22 +49,9 @@ def notify(summary: str, body: str = "", urgency: str = "normal", icon: str = "f
     ]
     if body:
         cmd.append(html.escape(body, quote=False))
-    try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError as exc:
-        log.warning("notify-send failed: %s", exc)
-        return
-    # Reap it off the GUI thread, so no zombie is left behind.
-    threading.Thread(target=_reap, args=(proc,), name="notify-send", daemon=True).start()
-
-
-def _reap(proc: subprocess.Popen) -> None:
-    try:
-        proc.wait(timeout=60)
-    except subprocess.TimeoutExpired:       # a notification server that hangs
-        proc.kill()
-        proc.wait()
+    combined = [NOTIFY_SEND, "--app-name", APP_TITLE, "--", "Transfer updates",
+                "Open Transfers to review completed items and any problems."]
+    _worker.send(cmd, combined)
 
 
 # macOS: osascript, the text passed as arguments (ftptus/macos/notify.py).

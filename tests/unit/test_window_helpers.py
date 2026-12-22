@@ -55,6 +55,11 @@ class DroppedServerItems(unittest.TestCase):
         got = mw.parse_remote_entries(payload(*bad, item()))
         self.assertEqual([e.path for e in got], ["/srv/files/a.mkv"])
 
+    def test_bad_metadata_never_reaches_size_formatting(self):
+        self.assertEqual(mw.parse_remote_entries(payload(item(size=10**400)))[0].size, 0)
+        with self.assertRaises(ValueError):
+            mw.parse_remote_entries(b"[" * 5000 + b"]" * 5000)
+
     def test_odd_sizes_and_repeats(self):
         got = mw.parse_remote_entries(payload(item(size=-3), item(size=True), item(size="9")))
         self.assertEqual([(e.path, e.size) for e in got], [("/srv/files/a.mkv", 0)])

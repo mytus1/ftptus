@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Switch servers with the keyboard. The connection type stays beside the
+  status, even when a long server name has to be shortened.
+- See the destination beside Upload or Download when there's room. Pause,
+  Resume and Try again stay visible on unfinished transfers.
+- Paste a server URL to fill an empty start folder. **Remember on this
+  computer** now starts unchecked. Previously saved passwords still work.
+- Switching servers cancels pending sign-in prompts and reconnect timers.
+  Downloads from different servers keep separate names in the same folder.
+- Large selections and batches of transfers take less work to display.
+  An idle transfer queue checks less often. Verbose logs omit individual
+  lines over 64 KiB.
+- The window opens while unfinished downloads are measured. Resuming
+  checks the original preparation folder if the setting has changed.
+- Large text gets more space for file names. Screen readers can distinguish
+  the two search boxes and receive connection errors without a focus change.
+- Desktop notifications are sent one at a time, with a summary for bursts.
+  On Mac the app uses the system Keychain directly and tracks active
+  transfers without scanning the whole queue for each progress update.
+
 ## 1.1.1
 - **A download never fills a drive any more.** One filled a system drive
   to the last byte: a download to a share opened in Dolphin is put

@@ -219,8 +219,8 @@ shows the exact script it runs.
 - **Names on the server are treated as untrusted.** Names that could escape
   the folder, or hide what they are, are never shown. Inside a downloaded
   folder, they are renamed.
-- **Plain FTP is clearly marked** as not encrypted, in setup and beside the
-  server's name.
+- **Plain FTP is clearly marked** as unencrypted in setup and beside the
+  connection status.
 
 More in the guide's [Security](docs/guide.md#security) section. To report a
 problem, see [SECURITY.md](SECURITY.md).

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ftptus.logfilter import HIDDEN, RedactingPipe, redact
+from ftptus.logfilter import HIDDEN, MAX_LINE, RedactingPipe, redact
 
 PW = 'pa,ss "w\\rd'
 
@@ -67,6 +67,11 @@ class RedactingPipeTest(unittest.TestCase):
         out = self.feed(chunks)
         self.assertNotIn(PW.encode(), out)
         self.assertEqual(out, f"note {HIDDEN} end\n".encode())
+
+    def test_oversize_record_is_discarded_whole_then_normal_redaction_resumes(self):
+        out = self.feed([b"first\n" + b"a" * (MAX_LINE - 2), PW.encode(), b"x" * MAX_LINE,
+                         b"\n---> PASS secret\nlast"])
+        self.assertEqual(out, b"first\n[Long log line omitted]\n---> PASS XXXX\nlast")
 
     def test_a_password_that_is_not_ascii_is_hidden(self):
         pw = "pässwörd"

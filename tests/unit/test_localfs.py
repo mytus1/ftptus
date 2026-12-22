@@ -386,7 +386,13 @@ class SelectionTest(unittest.TestCase):
 
     def test_ticks_in_several_folders_by_folder_then_name(self):
         self.sel.set("/b", [entry("/b/z.mkv"), entry("/b/Episode 10.mkv"), entry("/b/Episode 2.mkv")], True)
+        self.sel.folder("/empty")
+        self.assertFalse(self.sel.spans_folders())
+        snapshot = self.sel.entries()
+        snapshot.reverse()
+        self.assertEqual(self.sel.paths()[0], "/b/Episode 2.mkv")
         self.sel.set("/a", [entry("/a/notes.txt")], True)
+        self.assertTrue(self.sel.spans_folders())
         self.assertEqual(self.sel.paths(), ["/a/notes.txt", "/b/Episode 2.mkv",
                                             "/b/Episode 10.mkv", "/b/z.mkv"])
         self.assertEqual(self.sel.count(), 4)

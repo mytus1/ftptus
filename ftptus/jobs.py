@@ -94,6 +94,7 @@ else:
 log = logging.getLogger(__name__)
 
 POLL_MS = 1000
+IDLE_POLL_MS = 30_000
 SAVE_DELAY_MS = 300                   # queue saves within this window are coalesced
 BIG_TREE_FILES = 2000                 # downloads with more files than this ...
 BIG_TREE_SCAN_S = 4.0                 # ... are measured every few seconds, not every second
@@ -436,13 +437,14 @@ class Job:
                 data[key] = raw[key]
         for key in _COUNT_FIELDS:
             value = raw.get(key)
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**63:
                 data[key] = value
         for key in _BOOL_FIELDS:
             if isinstance(raw.get(key), bool):     # so overwrite is only ever saved True
                 data[key] = raw[key]
         created = raw.get("created_at")
-        if isinstance(created, (int, float)) and not isinstance(created, bool):
+        if (isinstance(created, (int, float)) and not isinstance(created, bool)
+                and 0 <= created < 253402300800):  # before year 10000
             data["created_at"] = float(created)
         if "remote_path" not in data or "destination" not in data or "is_dir" not in data:
             raise ValueError("a queue entry has no remote path, destination or kind")
@@ -1549,6 +1551,40 @@ def protect_resume_state(payload: Path, backup_dir: Path,
     save_resume_state(payload, backup_dir, read_resume_state([str(f) for f in found]))
 
 
+class _Recovery(QObject):
+    """Read saved downloads off the GUI thread. Only the manager mutates jobs."""
+
+    measured = Signal(object, str, object)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stopped = threading.Event()
+
+    def start(self, pending: dict[str, Job]) -> None:
+        tasks = queue.SimpleQueue()
+        for job in pending.values():
+            tasks.put((job.id, job.staged_payload))
+
+        def worker() -> None:
+            while not self.stopped.is_set():
+                try:
+                    job_id, path = tasks.get_nowait()
+                except queue.Empty:
+                    return
+                try:
+                    done = scan_payload(path).done_bytes
+                except Exception:  # a failed measurement must not strand a waiting job
+                    log.warning("Could not measure saved transfer %s", job_id, exc_info=True)
+                    done = 0
+                if not self.stopped.is_set():
+                    self.measured.emit(self, job_id, done)
+
+        # A blocked share can occupy a worker indefinitely. Allow other drives
+        # to progress without creating a thread per file or delaying quit.
+        for _ in range(min(2, len(pending))):
+            threading.Thread(target=worker, daemon=True, name="ftptus-restore").start()
+
+
 class BackgroundScan:
     """One measurement of a download (progress.scan_payload, then its status
     files read) on a thread of its own, for a download to a network share:
@@ -2035,6 +2071,8 @@ class JobManager(QObject):
         self._next_scan: dict[str, float] = {}     # job id -> when to measure it again
         # Downloads to a network share are measured on a thread (BackgroundScan).
         self._scans: dict[str, BackgroundScan] = {}
+        self._recovery: _Recovery | None = None
+        self._restoring: dict[str, Job] = {}
         # Uploads only.
         self._sizer: UploadSizer | None = None     # started on the first upload
         self._upload_meters: dict[str, UploadMeter] = {}
@@ -2114,6 +2152,8 @@ class JobManager(QObject):
             return f"Waiting for you to sign in to {job.host or 'the server'}"
         if job.id in self._draining:
             return "Waiting for the stopped move to finish"
+        if job.id in self._restoring:
+            return "Checking saved progress…"
         local = job.local_source if job.is_upload else job.destination
         if kiofuse.is_stale(local):
             # A share opened through kio-fuse at an earlier login: under
@@ -2326,6 +2366,7 @@ class JobManager(QObject):
         return True
 
     def _forget(self, job: Job) -> None:
+        self._restoring.pop(job.id, None)
         self._meters.pop(job.id, None)
         self._end_file_speeds(job)
         self._next_scan.pop(job.id, None)
@@ -2414,9 +2455,8 @@ class JobManager(QObject):
             return
         job.error = ""
         job.phase = Phase.QUEUED
-        # The destination may have been remounted as a different filesystem.
-        job.use_staging = self._staging_needed(job.destination)
-        job.staging_root = self.settings.staging_dir
+        # Keep the old location until _choose_work_dir checks for a partial
+        # download. This also avoids probing the destination on Resume all.
         self.job_changed.emit(job.id)
         self._schedule_save()
         self._soon()
@@ -2538,6 +2578,14 @@ class JobManager(QObject):
         self._soon_timer.stop()
         self._poll_running()
         self._start_due()
+        # An idle window needs no per-second queue scan. Add, resume and
+        # measurement completion each schedule an immediate tick. Keep the
+        # normal cadence for clock changes, waiting drives and space checks.
+        busy = self.start_at is not None or any(
+            j.phase.is_active or j.phase is Phase.QUEUED for j in self.jobs)
+        interval = POLL_MS if busy else IDLE_POLL_MS
+        if self._timer.interval() != interval:
+            self._timer.setInterval(interval)
 
     def _soon(self) -> None:
         """Tick as soon as control returns to the event loop.  Only while the
@@ -2614,6 +2662,7 @@ class JobManager(QObject):
         log.info("start at a set time: %s", time.ctime(value) if value else "cleared")
         self.schedule_changed.emit()
         self._reword_waiting()
+        self._soon()
 
     def _clear_schedule(self) -> None:
         self.settings.scheduled_start = 0.0
@@ -3050,11 +3099,16 @@ class JobManager(QObject):
         except OSError as exc:
             self._fail(job, f"Cannot open log for this {noun}: {exc}")
             return None
-        handle.write(
-            f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} starting {job.name!r} ===\n"
-            f"{shown}\n"
-        )
         self._logs[job.id] = handle
+        try:
+            handle.write(
+                f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} starting {job.name!r} ===\n"
+                f"{shown}\n"
+            )
+        except OSError as exc:
+            self._close_log(job.id)
+            self._fail(job, f"Cannot write log for this {noun}: {exc}")
+            return None
         # lftp's own output starts here; a failure is read from here on, so
         # the script's own lines (with the item's names) never are.
         try:
@@ -3711,7 +3765,7 @@ class JobManager(QObject):
         except OSError as exc:
             log.warning("could not keep a copy of the queue file: %s", exc)
 
-    def load(self) -> None:
+    def load(self, *, background: bool = False) -> None:
         """Read the saved queue.  An entry that can't be read is left out
         (and the file kept as queue.json.bad); a file that can't be read at
         all leaves the queue empty.  Neither stops the app starting.
@@ -3720,7 +3774,8 @@ class JobManager(QObject):
         when a set time to start at is kept (Settings.scheduled_start): what
         was waiting for it waits again, and if the time passed while the app
         was closed, the set time is cleared and it starts now."""
-        waited = self._load_queue()
+        self._stop_recovery()
+        waited = self._load_queue(background)
         when = self.start_at
         if when is None:
             if self.settings.scheduled_start:
@@ -3734,7 +3789,26 @@ class JobManager(QObject):
             self.enqueue_again(job_id)    # measured again first if it's an upload
         self._reword_waiting()            # "Starts at 23:00" from the start
 
-    def _load_queue(self) -> list[str]:
+    def _stop_recovery(self) -> None:
+        if self._recovery is not None:
+            self._recovery.stopped.set()
+            self._recovery = None
+        self._restoring.clear()
+
+    def _recovered(self, source: _Recovery, job_id: str, done: int) -> None:
+        if source is not self._recovery:
+            return
+        job = self._restoring.pop(job_id, None)
+        if job is not None:
+            if job.done_bytes != done:
+                job.done_bytes = done
+                self.job_changed.emit(job_id)
+            if job.phase is Phase.QUEUED:
+                self._soon()
+        if not self._restoring:
+            self._stop_recovery()
+
+    def _load_queue(self, background: bool = False) -> list[str]:
         """load()'s reading of the queue file.  Returns the ids of the jobs
         that were waiting (or getting ready) when it was saved."""
         if not QUEUE_FILE.exists():
@@ -3745,7 +3819,7 @@ class JobManager(QObject):
             entries = payload["jobs"] if isinstance(payload, dict) else None
             if not isinstance(entries, list):
                 raise ValueError("no list of jobs")
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, ValueError, KeyError, RecursionError) as exc:
             log.warning("could not read queue: %s", exc)
             self._keep_bad_queue()
             return []
@@ -3778,7 +3852,14 @@ class JobManager(QObject):
             # included.  (An upload's progress is on the server: it keeps the
             # figure it had, and nothing on this computer is looked at.)
             if job.phase is not Phase.DONE and not job.is_upload:
-                job.done_bytes = scan_payload(job.staged_payload).done_bytes
+                if background:
+                    self._restoring[job.id] = job
+                else:
+                    job.done_bytes = scan_payload(job.staged_payload).done_bytes
+        if self._restoring:
+            self._recovery = _Recovery()
+            self._recovery.measured.connect(self._recovered, Qt.ConnectionType.QueuedConnection)
+            self._recovery.start(self._restoring)
         self._housekeeping()
         self.jobs_reset.emit()
         return waited
@@ -3830,7 +3911,9 @@ class JobManager(QObject):
             remove_resume_backups(folder)
 
     def shutdown(self) -> None:
+        self._stop_recovery()
         self._timer.stop()
+        self._soon_timer.stop()
         if self._sizer is not None:
             self._sizer.stop()
         for job_id in list(self._movers):

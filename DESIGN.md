@@ -6,6 +6,19 @@ send files from their computer to the server), and to see at a glance how
 it's going. Every screen should be obvious without
 instructions, calm to look at, and never show jargon.
 
+## Current layout
+
+Keep this computer on the left and the server on the right, including in
+the setup illustration. The header pairs the account with a keyboard-accessible
+switcher. Keep the connection type and status together. Shorten the account
+before sacrificing the plain FTP warning.
+
+The transfer button belongs to the source pane. Show the destination beside
+it when space permits. Give selection counts and space warnings priority on
+small windows. If both panes have ticks, accent the side most recently added
+to. Keep the action visible on unfinished transfers so people can pause a
+transfer without having to discover a hover control.
+
 ## Principles
 
 1. **One obvious next step.** Each screen has one primary (accent) button.
@@ -537,10 +550,10 @@ or in Settings.
   and the finished/failed/paused words say the direction (see the status words);
   the "Save to" column becomes "To" (a place on this computer, or the server
   path with a server icon); summary "1 downloading · 1 uploading · 41.5 MB/s".
-* Each row's main action (Pause / Resume / Try again / Open folder) is a
-  small icon button at the row's end on hover or selection, as well as in
-  the right-click menu; Space pauses or resumes. "Pause all" joins
-  "Resume all" and "Try all again".
+* Keep Pause, Resume and Try again at the end of unfinished rows. On
+  finished rows show Open folder or Show on the server on hover or
+  selection. All actions are also in the right-click menu. Space pauses
+  or resumes. "Pause all" joins "Resume all" and "Try all again".
 * Details: "From" and "To". When an upload finishes, that server folder is
   refreshed; when a download finishes, "This computer" shows it.
 * Status colours are checked for contrast against the actual row fill

@@ -104,7 +104,11 @@ def build_tree(home: Path) -> None:
     with open(pub / "Big File.bin", "wb") as fh:
         for _ in range(48):
             fh.write(os.urandom(1 << 20))
-    for i in range(1, 4):
+    # At 16 connections, 6 MiB can finish between two 1 s progress
+    # samples. Give the live per-file percentage check one longer transfer
+    # without allocating a second large test input.
+    os.link(pub / "Big File.bin", pub / "Season 1" / "Episode 01.mkv")
+    for i in (2, 3):
         (pub / "Season 1" / f"Episode {i:02d}.mkv").write_bytes(os.urandom(6 << 20))
     (pub / "Season 1" / "Extras" / "notes.txt").write_text("behind the scenes\n")
 

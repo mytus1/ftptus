@@ -23,6 +23,7 @@ import dataclasses
 import sys
 import time
 import warnings
+from unittest.mock import patch
 
 from _harness import (
     DOWNLOADS, MEDIA, MEDIA_TV, OUT, ROOT, fake_jobs, fake_settings, install_fakes, make_app,
@@ -546,6 +547,17 @@ check(line(e) == "Waiting · 5th in line" and panel.job_ids()[-1] == e.id,
       f"a new download joins the end of the list and the line ({line(e)!r})")
 manager.remove(b.id)
 check(line(r) == "Waiting · next in line" and line(e) == "Waiting · 4th in line", "removing one moves the rest up")
+with patch.object(dp, "queue_positions", wraps=queue_positions) as recount:
+    for i in range(100):
+        extra = make_job(manager, f"batch-{i}.mkv", total_bytes=1)
+        manager.job_added.emit(extra.id)
+    check(line(extra) == "Waiting · 104th in line" and recount.call_count == 0,
+          "appending a batch keeps queue positions without rescanning")
+    for earlier in (r, c_, d, e):
+        earlier.phase = Phase.PAUSED
+        manager.job_changed.emit(earlier.id)
+    check(line(extra) == "Waiting · 100th in line" and recount.call_count == 1,
+          "one recount handles a burst of pauses")
 panel.close()
 
 # Moving: time left and speed from the move speed, once known.
@@ -1506,7 +1518,8 @@ check(view.shows_button(row) and rect.isValid()
       f"the hovered row shows its button at its end ({rect})")
 QTest.mouseMove(view.viewport(), row_point(panel, parakeets.id))
 check(not view.shows_button(panel.row_for(parakeets.id)), "a row with no action (moving) shows none")
-check(not view.shows_button(row), "the button goes with the pointer")
+check(view.shows_button(row), "Pause stays visible away from the pointer")
+check(not view.shows_button(panel.row_for(wedding.id)), "completed actions wait for hover or selection")
 QTest.mouseMove(view.viewport(), rect.center())
 mark = len(calls)
 QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())

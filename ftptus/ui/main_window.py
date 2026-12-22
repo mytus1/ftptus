@@ -31,10 +31,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QObject, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QSplitter, QVBoxLayout,
-    QWidget,
+    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+    QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 
 from .. import APP_TITLE, credentials, hostkey, notify
@@ -62,7 +62,8 @@ from .servers_dialog import ServersDialog, server_detail
 from .settings_dialog import SettingsDialog
 from .theme import L, M, S, XS
 from .widgets import (
-    IconButton, Note, SecondaryButton, Splitter, StatusPill, Toast, icon, label, plain_tooltip,
+    ElidedLabel, IconButton, Note, SecondaryButton, Splitter, StatusPill, Toast, icon,
+    label, plain_tooltip, tinted,
 )
 
 log = logging.getLogger(__name__)
@@ -250,7 +251,7 @@ def parse_remote_entries(data: bytes) -> list[RemoteEntry]:
         raise ValueError("not a list of server items")
     try:
         raw = json.loads(bytes(data).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError("not a list of server items") from exc
     if not isinstance(raw, list):
         raise ValueError("not a list of server items")
@@ -263,7 +264,7 @@ def parse_remote_entries(data: bytes) -> list[RemoteEntry]:
         is_dir, size = item.get("is_dir"), item.get("size", 0)
         if not isinstance(name, str) or not isinstance(path, str) or not isinstance(is_dir, bool):
             continue
-        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        if isinstance(size, bool) or not isinstance(size, int) or not 0 <= size < 2**63:
             size = 0
         norm = _norm_remote(path)
         if not norm or norm == "/" or norm != path.rstrip("/") or has_control_chars(path) \
@@ -281,28 +282,59 @@ def parse_remote_entries(data: bytes) -> list[RemoteEntry]:
     return entries
 
 
-class HeaderBar(QWidget):
+class _ServerButton(QPushButton):
+    """Keep the account plain text, with the dropdown arrow outside the elision."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        theme.set_role(self, "server-switch")
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(M, XS, M, XS)
+        row.setSpacing(S)
+        self.account = ElidedLabel()
+        self.arrow = label("▾", role="muted")
+        for part in (self.account, self.arrow):
+            part.setAttribute(Qt.WA_TransparentForMouseEvents)
+            row.addWidget(part)
+        row.setStretch(0, 1)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.account.sizeHint().width() + 2 * M + S + self.arrow.sizeHint().width(),
+                     max(32, self.fontMetrics().height() + M))
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(100, self.sizeHint().height())
+
+
+class HeaderBar(QFrame):
     """App name, who we're connected to, connection status and the menus."""
 
     connect_clicked = Signal()
     settings_clicked = Signal()
-    servers_clicked = Signal()       # the server name under the title was clicked
+    servers_clicked = Signal()       # the server switcher was activated
 
-    LOGO = 22
+    LOGO = 30
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         # One slim row (DESIGN.md, Round 3): the room goes to the file lists.
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(L, XS, M, XS)
+        theme.set_role(self, "masthead")
+        lay.setContentsMargins(L, S, M, S)
         lay.setSpacing(S)
 
         self.logo = QLabel()
         self.logo.setFixedSize(self.LOGO, self.LOGO)
         self._draw_logo()
-        self.title = label(APP_TITLE, "strong")
-        self.subtitle = label("", "body", role="muted")
-        self.subtitle.installEventFilter(self)
+        theme.set_role(self.logo, "app-icon")
+        self.logo.setAlignment(Qt.AlignCenter)
+        self.title = label(APP_TITLE, "heading")
+        self.switcher = _ServerButton()
+        self.switcher.clicked.connect(self.servers_clicked.emit)
+        self.subtitle = self.switcher.account
+        self.protocol = label("", "strong", role="muted")
+        self.protocol.hide()
         self._switchable = False
 
         self.pill = StatusPill("Not connected", "idle")
@@ -319,8 +351,9 @@ class HeaderBar(QWidget):
         lay.addWidget(self.logo, 0, Qt.AlignVCenter)
         lay.addWidget(self.title, 0, Qt.AlignVCenter)
         lay.addSpacing(XS)
-        lay.addWidget(self.subtitle, 0, Qt.AlignVCenter)
+        lay.addWidget(self.switcher, 0, Qt.AlignVCenter)
         lay.addStretch(1)
+        lay.addWidget(self.protocol, 0, Qt.AlignVCenter)
         lay.addWidget(self.pill, 0, Qt.AlignVCenter)
         lay.addWidget(self.action, 0, Qt.AlignVCenter)
         lay.addSpacing(XS)
@@ -328,8 +361,8 @@ class HeaderBar(QWidget):
         lay.addWidget(self.menu_button, 0, Qt.AlignVCenter)
 
     def _draw_logo(self) -> None:
-        self.logo.setPixmap(icon("folder-download", "folder-downloads", "download")
-                            .pixmap(QSize(self.LOGO, self.LOGO), self.devicePixelRatioF()))
+        self.logo.setPixmap(tinted(icon("download", "go-down"), theme.colors().accent_text,
+                                   20, self.devicePixelRatioF()))
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().changeEvent(event)
@@ -363,21 +396,25 @@ class HeaderBar(QWidget):
     def set_switchable(self, on: bool) -> None:
         """Whether the server name opens the Servers menu (when one is set up)."""
         self._switchable = bool(on)
-        self.subtitle.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
-        self.subtitle.setToolTip("Switch to another server, or add one" if on else "")
+        self.switcher.setEnabled(on)
+        self.switcher.arrow.setVisible(on)
+        self.switcher.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
         self._show_who()
 
     def _show_who(self) -> None:
         who = getattr(self, "_who", "")
-        self.subtitle.setText(f"{who}  ▾" if who and self._switchable else who)
+        self.subtitle.setText(who)
+        self.switcher.setAccessibleName(f"Switch server, {who}" if self._switchable else who)
+        tip = f"{who}\nSwitch to another server or add one" if self._switchable else who
+        self.switcher.setToolTip(plain_tooltip(tip))
+        self.switcher.updateGeometry()
 
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt naming
-        if (obj is self.subtitle and self._switchable
-                and event.type() == QEvent.MouseButtonRelease
-                and event.button() == Qt.LeftButton):
-            self.servers_clicked.emit()
-            return True
-        return super().eventFilter(obj, event)
+    def set_protocol(self, protocol: str) -> None:
+        # This warning must stay whole even if a very long account name is shortened.
+        plain = protocol == "ftp"
+        self.protocol.setText("FTP, not encrypted" if plain else SHORT_PROTOCOL.get(protocol, ""))
+        theme.set_role(self.protocol, "warning" if plain else "muted")
+        self.protocol.setVisible(bool(self.protocol.text()))
 
 
 class PaneTitle(QWidget):
@@ -395,16 +432,18 @@ class PaneTitle(QWidget):
         self.icon_label.setFixedSize(18, 18)
         self.title = label(title, "strong")
         self.title.setAccessibleName(title)
-        self.detail = label("", "body", role="muted")      # plain text: a host name
+        self.detail = ElidedLabel()
+        theme.set_role(self.detail, "muted")
         self.detail.setMinimumWidth(0)
         lay.addWidget(self.icon_label, 0, Qt.AlignVCenter)
         lay.addWidget(self.title, 0, Qt.AlignVCenter)
         lay.addWidget(self.detail, 1, Qt.AlignVCenter)
-        self.setFixedHeight(_FIELD_HEIGHT)
+        self.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
         self._draw_icon()
 
     def set_detail(self, text: str) -> None:
         self.detail.setText(text)
+        self.detail.setAccessibleName(text)
         self.detail.setToolTip(plain_tooltip(text))
 
     def _draw_icon(self) -> None:
@@ -413,6 +452,8 @@ class PaneTitle(QWidget):
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
+        if event.type() == QEvent.FontChange:
+            self.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
         if event.type() in (QEvent.PaletteChange, QEvent.StyleChange) \
                 and hasattr(self, "icon_label"):
             self._draw_icon()
@@ -421,33 +462,33 @@ class PaneTitle(QWidget):
 class _HostKeyScan(QObject):
     """Runs ssh-keyscan off the UI thread (it can take up to ~30 s)."""
 
-    finished = Signal(bool, str, str)   # (ok, lines, fingerprints-or-error)
+    finished = Signal(int, bool, str, str)   # attempt, ok, lines, fingerprints-or-error
 
-    def start(self, host: str, port: int) -> None:
+    def start(self, attempt: int, host: str, port: int) -> None:
         def work() -> None:
             try:
                 lines, fingerprints = hostkey.scan(host, port)
             except RuntimeError as exc:
-                self.finished.emit(False, "", str(exc))
+                self.finished.emit(attempt, False, "", str(exc))
             else:
-                self.finished.emit(True, lines, fingerprints)
+                self.finished.emit(attempt, True, lines, fingerprints)
         threading.Thread(target=work, name="hostkey-scan", daemon=True).start()
 
 
 class _CertFetch(QObject):
     """Fetches an FTPS server's certificate off the UI thread, to show it."""
 
-    finished = Signal(bool, object, str)   # (ok, certs.CertInfo or None, error)
+    finished = Signal(int, bool, object, str)   # attempt, ok, certs.CertInfo or None, error
 
-    def start(self, host: str, port: int, implicit: bool) -> None:
+    def start(self, attempt: int, host: str, port: int, implicit: bool) -> None:
         def work() -> None:
             from .. import certs
             try:
                 info = certs.fetch(host, port, implicit)
             except Exception as exc:  # noqa: BLE001 - shown to the user as a failure
-                self.finished.emit(False, None, str(exc))
+                self.finished.emit(attempt, False, None, str(exc))
             else:
-                self.finished.emit(True, info, "")
+                self.finished.emit(attempt, True, info, "")
         threading.Thread(target=work, name="cert-fetch", daemon=True).start()
 
 
@@ -464,24 +505,30 @@ class _Keyring(QObject):
         super().__init__(parent)
         self._jobs: queue.Queue = queue.Queue()
         self._token = 0
-        self._thread: threading.Thread | None = None
+        self._guard = threading.Lock()
+        self._running = False
 
     def _submit(self, fn) -> None:
-        self._jobs.put(fn)
-        if self._thread is None or not self._thread.is_alive():
-            self._thread = threading.Thread(target=self._run, name="keyring", daemon=True)
-            self._thread.start()
+        with self._guard:
+            self._jobs.put(fn)
+            if not self._running:
+                threading.Thread(target=self._run, name="keyring", daemon=True).start()
+                self._running = True
 
     def _run(self) -> None:
         while True:
-            try:
-                fn = self._jobs.get(timeout=5)
-            except queue.Empty:
-                return
+            # Retire atomically with the empty check, so a concurrent lookup
+            # either reaches this worker or starts the next one.
+            with self._guard:
+                try:
+                    fn = self._jobs.get_nowait()
+                except queue.Empty:
+                    self._running = False
+                    return
             try:
                 fn()
-            except Exception:  # noqa: BLE001 - the store failing must not kill the worker
-                log.exception("password store request failed")
+            except Exception as exc:  # keep store-provided details out of logs
+                log.warning("password store request failed: %s", type(exc).__name__)
 
     def lookup(self, host: str, user: str, port: int) -> int:
         """Look a password up; found(token, password-or-None) answers."""
@@ -624,6 +671,9 @@ class MainWindow(QMainWindow):
         self._server_ops: list[tuple[str, list[str]]] = []
         self._lookup_token = 0                    # the password lookup we wait for (0: none)
         self._lookup_purpose = ""
+        self._reconnect_timer = QTimer(self, singleShot=True, interval=1500)
+        self._reconnect_timer.timeout.connect(self._reconnect)
+        self._attempt = 0
         self._scan = _HostKeyScan(self)
         self._scan.finished.connect(self._on_host_key_scanned)
         self._cert_fetch = _CertFetch(self)
@@ -650,7 +700,7 @@ class MainWindow(QMainWindow):
         self._actions()
         self._wire()
 
-        self.manager.load()
+        self.manager.load(background=True)
         self._restore_geometry()
         self._set_connected(False)
         self.header.set_state("idle", self._who(), offer_action=False)
@@ -735,7 +785,7 @@ class MainWindow(QMainWindow):
         top = QWidget()
         top.setMinimumHeight(300)
         top_lay = QVBoxLayout(top)
-        top_lay.setContentsMargins(L, 0, L, 0)
+        top_lay.setContentsMargins(L, XS, L, 0)
         top_lay.setSpacing(S)
         top_lay.addWidget(self.banner)
         top_lay.addWidget(self.tip)
@@ -779,6 +829,7 @@ class MainWindow(QMainWindow):
         self.menu = menu
         self.servers_menu = menu.addMenu(icon("network-server", "folder-cloud"), "Servers")
         self.servers_menu.setToolTipsVisible(True)
+        self._server_group = QActionGroup(self.servers_menu)
         self.servers_menu.aboutToShow.connect(self._rebuild_servers_menu)
         self._rebuild_servers_menu()
         self.act_connection = menu.addAction(icon("network-connect", "network-server"),
@@ -919,16 +970,12 @@ class MainWindow(QMainWindow):
         if not s.is_configured:
             return "Not set up yet"
         entry = s.server(s.current_server)
-        who = server_label(entry) if entry and entry.get("name") else f"{s.user} on {s.host}"
-        if s.protocol == "ftp":
-            return f"{who} · FTP, not encrypted"
-        if s.is_ftp:
-            return f"{who} · {SHORT_PROTOCOL[s.protocol]}"
-        return who
+        return server_label(entry) if entry and entry.get("name") else f"{s.user} on {s.host}"
 
-    def _server_name(self) -> str:
+    def _update_server_title(self) -> None:
         s = self.settings
-        return s.host if s.is_configured else "Not set up yet"
+        self.header.set_protocol(s.protocol if s.is_configured else "")
+        self.server_title.set_detail(s.host if s.is_configured else "Not set up yet")
 
     def _start_folder(self) -> str:
         """The server start folder: the connection's resolved, absolute one
@@ -944,7 +991,7 @@ class MainWindow(QMainWindow):
         self.browser.set_connected(connected)
         self.download_bar.set_connected(connected)
         self.act_reconnect.setEnabled(self.settings.is_configured)
-        self.server_title.set_detail(self._server_name())
+        self._update_server_title()
         self._sync_upload_target()
 
     def _sync_upload_target(self) -> None:
@@ -967,6 +1014,15 @@ class MainWindow(QMainWindow):
         self._banner_second_action = second_action or self._edit_settings
         self.banner.show()
         self.browser.show_offline(NOT_CONNECTED_PAGE, "")
+        self._announce(self.banner, f"{headline}. {advice}" +
+                       (" Transfers already running carry on." if extra else ""))
+
+    @staticmethod
+    def _announce(widget: QWidget, message: str) -> None:
+        """Expose the full plain message without moving keyboard focus."""
+        widget.setAccessibleName(message)
+        if QAccessible.isActive() and widget.isVisible():
+            QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.Alert))
 
     def _hide_problem(self) -> None:
         self.banner.hide()
@@ -978,6 +1034,7 @@ class MainWindow(QMainWindow):
         self._notice_action = action[1] if action else None
         self.notice.show_message(text, kind, seconds, action[0] if action else "")
         self._place_notice()
+        self._announce(self.notice, f"{text} {action[0]}" if action else text)
 
     def _place_notice(self) -> None:
         """Over the bottom of the panes' lists, above their action rows, so
@@ -1014,7 +1071,15 @@ class MainWindow(QMainWindow):
         self._auto_reconnects = 0
         self._begin_connect()
 
+    def _cancel_pending_sign_in(self) -> None:
+        # Results from worker threads can arrive after a retry, switch or quit.
+        self._reconnect_timer.stop()
+        self._attempt += 1
+        self._lookup_token = 0
+        self._lookup_purpose = ""
+
     def _begin_connect(self, reconnecting: bool = False) -> None:
+        self._cancel_pending_sign_in()
         self._tried_password_fallback = False
         self._hide_problem()
         self.header.set_state("reconnecting" if reconnecting else "connecting", self._who())
@@ -1026,15 +1091,23 @@ class MainWindow(QMainWindow):
         elif hostkey.is_known(host, port):
             self._authenticate()
         else:
-            self._scan.start(host, port)        # answer arrives in _on_host_key_scanned
+            self._scan.start(self._attempt, host, port)        # answer arrives in _on_host_key_scanned
 
-    def _on_host_key_scanned(self, ok: bool, lines: str, detail: str) -> None:
+    @Slot(int, bool, str, str)
+    def _on_host_key_scanned(self, attempt: int, ok: bool, lines: str, detail: str) -> None:
+        if attempt != self._attempt:
+            return
         host, port = self.settings.host, int(self.settings.port)
         if not ok:
             log.warning("host key scan failed: %s", detail)
             self._fail_connect("other", detail)
             return
-        if TrustServerDialog(host, port, detail, self).exec() != TrustServerDialog.Accepted:
+        dialog = TrustServerDialog(host, port, detail, self)
+        result = dialog.exec()
+        dialog.deleteLater()
+        if attempt != self._attempt:
+            return
+        if result != TrustServerDialog.Accepted:
             self._go_idle()
             return
         try:
@@ -1056,12 +1129,15 @@ class MainWindow(QMainWindow):
         self._cert_problem = message
         info = getattr(self.backend, "certificate", None)
         if info is not None:          # the connection kept what it was shown
-            self._on_cert_fetched(True, info, "")
+            self._on_cert_fetched(self._attempt, True, info, "")
             return
-        self._cert_fetch.start(self.settings.host, int(self.settings.port),
+        self._cert_fetch.start(self._attempt, self.settings.host, int(self.settings.port),
                                self.settings.protocol == "ftps-implicit")
 
-    def _on_cert_fetched(self, ok: bool, info, error: str) -> None:
+    @Slot(int, bool, object, str)
+    def _on_cert_fetched(self, attempt: int, ok: bool, info, error: str) -> None:
+        if attempt != self._attempt:
+            return
         from .. import certs
         host, port = self.settings.host, int(self.settings.port)
         if not ok:
@@ -1074,7 +1150,11 @@ class MainWindow(QMainWindow):
             self._fail_connect("cert", getattr(self, "_cert_problem", ""))
             return
         dialog = TrustCertificateDialog(host, port, info, changed=pinned is not None, parent=self)
-        if dialog.exec() != TrustCertificateDialog.Accepted:
+        result = dialog.exec()
+        dialog.deleteLater()
+        if attempt != self._attempt:
+            return
+        if result != TrustCertificateDialog.Accepted:
             self._go_idle()
             return
         try:
@@ -1143,10 +1223,16 @@ class MainWindow(QMainWindow):
         """Ask for the password.  It is only saved once it has worked."""
         dialog = PasswordPrompt(self.settings.user, self.settings.host,
                                 credentials.available(), self, reason=reason, error=error)
-        if dialog.exec() != PasswordPrompt.Accepted or not dialog.value:
-            return None
-        self._save_password_once_connected = bool(dialog.should_save)
-        return dialog.value
+        attempt = self._attempt
+        self._save_password_once_connected = False
+        try:
+            if dialog.exec() != PasswordPrompt.Accepted or attempt != self._attempt:
+                return None
+            self._save_password_once_connected = bool(dialog.should_save)
+            return dialog.value or None
+        finally:
+            dialog.password.clear()
+            dialog.deleteLater()
 
     def _cancelled_sign_in(self) -> None:
         self._fail_ui("You're not signed in", "Enter your password to see your files.",
@@ -1157,11 +1243,10 @@ class MainWindow(QMainWindow):
         if self.settings.signs_in_anonymously:
             self._edit_connection()                  # no password to ask for: a user name is
             return
-        self._keyring.clear(*self._account())
-        self._password = None
         password = self._ask_password()
         if password is None:
             return
+        self._keyring.clear(*self._account())
         self._hide_problem()
         self.header.set_state("connecting", self._who())
         self.browser.show_connecting()
@@ -1245,7 +1330,7 @@ class MainWindow(QMainWindow):
             self.browser.show_connecting()
             self.download_bar.set_connected(False)
             self._sync_upload_target()
-            QTimer.singleShot(1500, self._reconnect)
+            self._reconnect_timer.start()
             return
         self.header.set_state("lost", self._who(), offer_action=False)
         self._set_connected(False)
@@ -1277,6 +1362,7 @@ class MainWindow(QMainWindow):
         dialog.exec()
         if dialog.dont_show.isChecked():
             self._dismiss_tip()
+        dialog.deleteLater()
 
     def _dismiss_tip(self) -> None:
         self.tip.hide()
@@ -1351,9 +1437,9 @@ class MainWindow(QMainWindow):
         self.browser.folder_size_failed(path)     # stop showing "Measuring…"
 
     def _on_selection_changed(self, entries: list) -> None:
-        had = bool(self._selection)
+        had = len(self._selection)
         self._selection = list(entries)
-        if self._selection and not had:
+        if len(self._selection) > had:
             self._last_ticked = "server"
         elif not self._selection and self._last_ticked == "server":
             self._last_ticked = "local" if self._local_ticks else ""
@@ -1361,9 +1447,9 @@ class MainWindow(QMainWindow):
         self._update_primary()
 
     def _on_local_selection(self, paths: list) -> None:
-        had = bool(self._local_ticks)
+        had = len(self._local_ticks)
         self._local_ticks = list(paths)
-        if self._local_ticks and not had:
+        if len(self._local_ticks) > had:
             self._last_ticked = "local"
         elif not self._local_ticks and self._last_ticked == "local":
             self._last_ticked = "server" if self._selection else ""
@@ -1485,19 +1571,21 @@ class MainWindow(QMainWindow):
         self.download_bar.picker.set_recent(self.settings.recent_destinations)
         self.local_pane.set_recent(self.settings.recent_destinations)
 
-        here = server_key(self.settings.protocol, self.settings.host, self.settings.port,
-                          self.settings.user)
-        mine = [j for j in self.manager.jobs
-                if not j.is_upload and getattr(j, "server_key", here) == here]
-        # Names other downloads into this folder already use (or will).
-        taken = {_local_name(j) for j in mine if j.destination == destination}
+        here = self._current_server_key()
+        # Every server shares the same local namespace. Only the same
+        # server's jobs can be resumed, even when two remote paths match.
+        taken = set()
+        previous = {}
+        for job in self.manager.jobs:
+            if not job.is_upload and job.destination == destination:
+                taken.add(_local_name(job))
+                if getattr(job, "server_key", here) == here:
+                    previous.setdefault(job.remote_path, job)
         already: list[str] = []
         renamed_here: list[tuple[str, str]] = []     # the name is already in the folder
         renamed_taken: list[tuple[str, str]] = []    # another download will have the name
         for entry in entries:
-            existing = next((j for j in mine
-                             if j.remote_path == entry.path and j.destination == destination),
-                            None)
+            existing = previous.get(entry.path)
             if existing is not None:
                 # The same item to the same folder: this app's own download.
                 if existing.phase in (Phase.FAILED, Phase.PAUSED, Phase.CANCELLED):
@@ -1637,39 +1725,37 @@ class MainWindow(QMainWindow):
     def _queue_uploads(self, folder: str, items: list, listing: Listing, notes: list,
                        from_pane: bool) -> None:
         on_server = {e.name: e for e in listing.entries}
-        here = server_key(self.settings.protocol, self.settings.host, self.settings.port,
-                          self.settings.user)
-        mine = [j for j in self.manager.jobs
-                if j.is_upload and getattr(j, "server_key", here) == here]
-        # Names other uploads into this folder will use (not on the server yet).
-        coming = {posixpath.basename(j.remote_path) for j in mine
-                  if j.destination == folder and not j.phase.is_terminal}
-        taken = set(on_server) | coming
-        clashing = [it for it in items if it.name in on_server]
+        here = self._current_server_key()
+        previous = {}
+        taken = set(on_server)
+        for job in self.manager.jobs:
+            if job.is_upload and job.destination == folder and getattr(job, "server_key", here) == here:
+                if job.phase is not Phase.DONE:
+                    previous.setdefault(job.local_source, job)
+                if not job.phase.is_terminal:
+                    taken.add(posixpath.basename(job.remote_path))
+        clashes = sum(it.name in on_server and it.local not in previous for it in items)
         remembered = ""
         moved_aside: list[tuple[str, str]] = []    # renamed without asking (see below)
         already: list[str] = []
         for item in items:
-            existing = next((j for j in mine if j.local_source == item.local
-                             and j.destination == folder and j.phase is not Phase.DONE), None)
+            existing = previous.get(item.local)
             if existing is not None:
                 if existing.phase in (Phase.FAILED, Phase.PAUSED, Phase.CANCELLED):
                     self.manager.enqueue_again(existing.id)     # carry on, don't duplicate
                 else:
                     already.append(item.name)
-                if item in clashing:
-                    clashing.remove(item)
                 continue
             name, overwrite = item.name, False
             if item.name in on_server:
-                clashing.remove(item)
+                clashes -= 1
                 can_replace = on_server[item.name].is_dir == item.is_dir
                 kept = free_name(item.name, item.is_dir, taken)
                 choice = remembered
                 if choice == REPLACE and not can_replace:
                     choice = ""                  # nothing to replace: ask about this one
                 if not choice:
-                    choice, rest = self._ask_conflict(item, folder, kept, len(clashing),
+                    choice, rest = self._ask_conflict(item, folder, kept, clashes,
                                                       can_replace, on_server[item.name])
                     if rest:
                         remembered = choice
@@ -1933,8 +2019,10 @@ class MainWindow(QMainWindow):
         job = self.manager.find(job_id)
         if job is not None:
             # Details passes the job id along, as the Transfers list does.
-            DetailsDialog(job, self, manager=self.manager, on_sign_in=self._reenter_password,
-                          on_show_on_server=self._show_job_on_server).exec()
+            dialog = DetailsDialog(job, self, manager=self.manager, on_sign_in=self._reenter_password,
+                                   on_show_on_server=self._show_job_on_server)
+            dialog.exec()
+            dialog.deleteLater()
 
     def _on_schedule_reached(self, waiting: int) -> None:
         """The time set with "Start later…" has come: say so once."""
@@ -1948,7 +2036,7 @@ class MainWindow(QMainWindow):
         job = self.manager.find(job_id)
         if job is None:
             return
-        if ok and job.is_upload:
+        if ok and job.is_upload and job.server_key == self._current_server_key():
             # The folder it went into has changed: never show the old listing.
             folder = _norm_remote(job.destination) or "/"
             self.backend.invalidate(folder)
@@ -2010,7 +2098,7 @@ class MainWindow(QMainWindow):
         self._use_backend_for(self.settings.protocol)
         self.header.set_state("idle", self._who(), offer_action=False)
         self.header.set_switchable(self.settings.is_configured or bool(self.settings.servers))
-        self.server_title.set_detail(self._server_name())
+        self._update_server_title()
         if self.settings.is_configured:
             self.backend.disconnect()
             self._auto_reconnects = 0
@@ -2020,13 +2108,12 @@ class MainWindow(QMainWindow):
     def _rebuild_servers_menu(self) -> None:
         m = self.servers_menu
         m.clear()
-        group = QActionGroup(m)
-        group.setExclusive(True)
+        group = self._server_group
         for entry in self.settings.servers:
             act = m.addAction(server_label(entry).replace("&", "&&"))
             act.setCheckable(True)
             act.setChecked(entry["id"] == self.settings.current_server)
-            act.setToolTip(server_detail(entry))
+            act.setToolTip(plain_tooltip(server_detail(entry)))
             act.setData(entry["id"])
             act.triggered.connect(lambda _on=False, sid=entry["id"]: self._switch_server(sid))
             group.addAction(act)
@@ -2037,7 +2124,7 @@ class MainWindow(QMainWindow):
         m.addAction(icon("configure", "document-edit"), "Edit servers…", self._edit_servers)
 
     def _show_servers_menu(self) -> None:
-        sub = self.header.subtitle
+        sub = self.header.switcher
         self.servers_menu.popup(sub.mapToGlobal(sub.rect().bottomLeft()))
 
     def _switch_server(self, server_id: str) -> None:
@@ -2085,6 +2172,7 @@ class MainWindow(QMainWindow):
             dialog.exec()
         finally:
             self._servers_dialog = None
+            dialog.deleteLater()
 
     def _change_server(self, server_id: str) -> None:
         s = self.settings
@@ -2139,7 +2227,6 @@ class MainWindow(QMainWindow):
         self._set_connected(False)
         self.header.set_state("idle", self._who(), offer_action=True)
         self.header.set_switchable(False)
-        self.server_title.set_detail(self._server_name())
 
     def _server_changed(self) -> None:
         """Another server (or another account or start folder on it): nothing
@@ -2147,8 +2234,8 @@ class MainWindow(QMainWindow):
         queued transfer can never be handed to the wrong server."""
         self._password = None
         self.manager.set_password(None)
-        self._lookup_token = 0               # a password still being looked up: not wanted
-        self._lookup_purpose = ""
+        self._cancel_pending_sign_in()
+        self._save_password_once_connected = False
         self._waiting_uploads.clear()
         self._refresh_after_upload.clear()
         self._server_ops.clear()            # their answers are about the old server
@@ -2175,7 +2262,9 @@ class MainWindow(QMainWindow):
     def _edit_settings(self, open_advanced: bool = False) -> None:
         dialog = SettingsDialog(self.settings, self, on_change_connection=self._edit_connection,
                                 open_advanced=open_advanced)
-        if dialog.exec() != SettingsDialog.Accepted:
+        result = dialog.exec()
+        dialog.deleteLater()
+        if result != SettingsDialog.Accepted:
             self._sync_appearance_menu()
             return
         dialog.apply_to(self.settings)
@@ -2185,7 +2274,9 @@ class MainWindow(QMainWindow):
         self.download_bar.set_concurrent_jobs(int(self.settings.concurrent_jobs))
 
     def _about(self) -> None:
-        AboutDialog(self).exec()
+        dialog = AboutDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     # ---- geometry / lifecycle ------------------------------------------------------
     def _restore_geometry(self) -> None:
@@ -2329,6 +2420,7 @@ class MainWindow(QMainWindow):
         # Stop transfers and the connection first: a settings file that can't
         # be written must never leave lftp running after the window is gone.
         # A removal still waiting behind "Undo" is made for real first.
+        self._cancel_pending_sign_in()
         for stop in (self.downloads.commit_pending_removals, self.manager.shutdown,
                      self.backend.shutdown):
             try:

@@ -164,6 +164,62 @@ class QueueFileTest(unittest.TestCase):
         self.assertEqual(revived.jobs[0].done_bytes, file_done_bytes(payload))
         self.assertEqual(revived.jobs[1].done_bytes, 500)
 
+    def test_slow_recovery_never_blocks_resume_of_another_download(self):
+        second = Job(name="other", remote_path="/other", is_dir=False,
+                     destination=str(self.dest))
+        (self.dest / "other").write_bytes(b"data")
+        first = self.manager()
+        first.jobs = [self.running, second, self.done]
+        first.save()
+        revived = self.manager()
+        revived._timer.stop()
+        blocked, release = threading.Event(), threading.Event()
+        real = jobs.scan_payload
+
+        def delayed(path):
+            if path.name == self.running.name:
+                blocked.set()
+                release.wait(3)
+            return real(path)
+
+        with mock.patch.object(jobs, "scan_payload", side_effect=delayed):
+            try:
+                revived.load(background=True)
+                self.assertTrue(blocked.wait(1))
+                revived.resume_all()
+                deadline = time.monotonic() + 1
+                while second.id in revived._restoring and time.monotonic() < deadline:
+                    APP.processEvents()
+                    time.sleep(.005)
+                with mock.patch.object(revived, "_start") as start:
+                    revived._start_due()
+                    start.assert_called_once_with(revived.jobs[1])
+                self.assertEqual(revived.jobs[0].waiting_reason, "Checking saved progress…")
+                self.assertEqual(revived.jobs[1].done_bytes, 4)
+                self.assertEqual(revived.jobs[2].done_bytes, 500)
+                revived.remove(self.running.id)
+            finally:
+                release.set()
+
+    def test_old_progress_cannot_change_a_reloaded_or_closed_queue(self):
+        first = self.manager()
+        first.jobs = [self.running]
+        first.save()
+        manager = self.manager()
+        with mock.patch.object(jobs._Recovery, "start"):
+            manager.load(background=True)
+            old = manager._recovery
+            manager.load(background=True)
+            current = manager._recovery
+            manager._recovered(old, self.running.id, 1)
+            self.assertTrue(old.stopped.is_set())
+            self.assertEqual(manager.jobs[0].done_bytes, 0)
+            manager._recovered(current, self.running.id, 2**34)
+            self.assertEqual(manager.jobs[0].done_bytes, 2**34)
+            manager.shutdown()
+            manager._recovered(current, self.running.id, 4)
+            self.assertEqual(manager.jobs[0].done_bytes, 2**34)
+
     def test_unreadable_queue_file_leaves_the_queue_empty(self):
         for text in ("{not json", "[1, 2]", '{"jobs": [3]}', '{"jobs": [{"name": "x"}]}'):
             with self.subTest(text=text):
@@ -2440,6 +2496,8 @@ class CarryOnWhereThePartialIsTest(StartTestCase):
             (old_root / job.id).mkdir(parents=True, mode=0o700)
             (old_root / job.id / "b.mkv").write_bytes(b"x" * 10)
             self.manager.jobs.append(job)
+            job.phase = Phase.PAUSED
+            self.manager.enqueue_again(job.id)
             self.manager._start_due()
         self.assertTrue(job.use_staging)
         self.assertEqual(job.staging_root, str(old_root))
@@ -2517,6 +2575,11 @@ class QueueLoaderTest(unittest.TestCase):
         self.assertFalse(job.use_staging)
         self.assertEqual(job.port, 0)
 
+    def test_out_of_range_numbers_do_not_discard_a_valid_job(self):
+        job = Job.from_dict(self.good(created_at=10**400, done_bytes=10**400))
+        self.assertEqual(job.done_bytes, 0)
+        self.assertGreater(job.created_at, 0)
+
     def test_upload_entries_are_checked_like_new_uploads(self):
         up = dict(self.good(), direction="upload", remote_path="/up/a", local_source="/home/user/a")
         manager = self.load({"version": 1, "jobs": [
@@ -2532,7 +2595,8 @@ class QueueLoaderTest(unittest.TestCase):
         self.assertEqual(manager.jobs[2].local_source, "")
 
     def test_an_unreadable_file_is_kept_aside_and_the_queue_starts_empty(self):
-        for text in ("{not json", "[1, 2]", '{"jobs": {"a": 1}}', "\x00\xff"):
+        for text in ("{not json", "[1, 2]", '{"jobs": {"a": 1}}', "\x00\xff",
+                     "[" * 2000 + "]" * 2000):
             with self.subTest(text=text):
                 manager = self.load(text)
                 self.assertEqual(manager.jobs, [])
@@ -3307,6 +3371,16 @@ class PromptTickTest(unittest.TestCase):
         self.manager = JobManager(Settings())
         self.addCleanup(self.manager.shutdown)
         self.dest = str(tmp / "dest")
+
+    def test_idle_poll_slows_down_then_immediately_returns_to_normal(self):
+        m = self.manager
+        m._tick()
+        self.assertEqual(m._timer.interval(), jobs.IDLE_POLL_MS)
+        with mock.patch.object(m, "_start_due") as start_due:
+            m.add("Film", "/data/Film.mkv", False, self.dest)
+            APP.processEvents()
+            start_due.assert_called_once()
+            self.assertEqual(m._timer.interval(), jobs.POLL_MS)
 
     def test_adding_a_job_ticks_on_the_next_event_loop_turn(self):
         with mock.patch.object(self.manager, "_start_due") as start_due:

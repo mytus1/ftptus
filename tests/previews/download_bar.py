@@ -282,7 +282,7 @@ def check_api():
 
     root, bar = build("empty")
     pk = bar.picker
-    assert bar.summary_text() == "Nothing selected — tick files or folders to download"
+    assert bar.summary_text() == "Tick items to download"
     assert not bar.download_button.isEnabled()
     assert bar.clear_button.isHidden(), "Clear shows only when something is ticked"
     assert bar.problem_text() == "" and bar.problem_chip.isHidden()
@@ -438,7 +438,7 @@ def check_api():
     assert bar.summary_text() == "Connect to the server to choose files"
     assert bar.problem_text() == "", "nothing ticked: the summary already says so"
     bar.set_connected(True)
-    assert bar.summary_text() == "Nothing selected — tick files or folders to download"
+    assert bar.summary_text() == "Tick items to download"
     # menu: places + current marked + choose another folder
     bar.set_selection([SAMPLE])
     pk.set_destination(MEDIA)

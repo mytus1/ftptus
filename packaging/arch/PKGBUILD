@@ -16,10 +16,7 @@ arch=('any')
 license=('MIT')
 # namcap can't see programs started at run time, Qt plugins or modules
 # imported on first use, so it calls python-asyncssh (imported when an SFTP
-# connection starts), lftp, openssh, util-linux and qt6-svg "not needed";
-# they are.  It also asks for python-keyring and python-psutil: only the
-# macOS stand-ins in ftptus/macos/ use them, and on Linux those are never
-# imported (each module picks them only when sys.platform is "darwin").
+# connection starts), lftp, openssh, util-linux and qt6-svg "not needed".
 depends=(
   'python'
   'pyside6'
@@ -41,6 +38,13 @@ optdepends=(
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  # Keep the platform adapters in the source tree for unit tests. Only
+  # the Linux wheel should leave out the Apple frameworks and Keychain code.
+  sed -i '/^\[tool.setuptools.packages.find\]$/a exclude = ["ftptus.macos*"]' pyproject.toml
+}
 
 build() {
   cd "$pkgname-$pkgver"

@@ -166,6 +166,13 @@ class KeychainTest(unittest.TestCase):
             self.assertFalse(keychain.store("sftp.example.com", "user", 22, "pw"))
             self.assertIsNone(keychain.lookup("sftp.example.com", "user", 22))
 
+    def test_invalid_store_response_and_unavailable_keychain(self):
+        account = ("sftp.example.com", "user", 22)
+        self.fake.items[("FTPtus", "user@sftp.example.com:22")] = b"not text"
+        self.assertIsNone(keychain.lookup(*account))
+        with mock.patch.object(self.fake, "get_password", side_effect=OSError("locked")):
+            self.assertIsNone(keychain.lookup(*account))
+
 
 class NotifyTest(unittest.TestCase):
     def test_text_goes_in_as_arguments_never_into_the_script(self):
@@ -184,9 +191,9 @@ class NotifyTest(unittest.TestCase):
 
     def test_no_osascript_no_notification(self):
         with mock.patch.object(notify, "OSASCRIPT", None), \
-                mock.patch.object(notify.subprocess, "Popen") as popen:
+                mock.patch.object(notify._worker, "send") as send:
             notify.notify("Download finished", "Film")
-        popen.assert_not_called()
+        send.assert_not_called()
 
 
 class _Proc:
@@ -235,6 +242,8 @@ class ProcinfoTest(unittest.TestCase):
 
 class MountsTest(unittest.TestCase):
     def test_drive_root(self):
+        self.assertIsNone(mounts.drive_root(("relative", "Volumes", "Media")))
+        self.assertIsNone(mounts.drive_root(("/", "Volumes", "..")))
         self.assertEqual(mounts.drive_root(Path("/Volumes/Media/TV/a.mkv").parts),
                          "/Volumes/Media")
         self.assertIsNone(mounts.drive_root(Path("/Users/user/Downloads").parts))

@@ -116,8 +116,11 @@ installing the package, or the launcher keeps starting the checkout.
    Pasting an address fills in what it can.
    `sftp://user@sftp.example.com:2222` picks SFTP, `ftpes://…` picks FTPS
    and `ftps://…` picks FTPS with implicit encryption. `ftp://…` keeps FTP
-   only if FTP is already chosen; otherwise it picks FTPS. Pasting never
-   turns encryption off by itself.
+   only if FTP is already chosen. Otherwise it picks FTPS. Pasting never
+   turns encryption off by itself. If the start folder is blank, a path
+   such as `/reports/April` in the URL fills it in under **Advanced**.
+   Enter your password separately when prompted. Setup ignores passwords
+   embedded in the address.
 
    If rclone has an SFTP or FTP remote, setup shows what it found ("user on
    sftp.example.com", "Found on this computer"); press **Change details** to
@@ -149,11 +152,10 @@ installing the package, or the launcher keeps starting the checkout.
      can trust the new one or not.
 
 4. **Remembering the password.** When a password is asked for, **Remember
-   on this computer** keeps it in your keyring. The box is ticked already
-   when the app can use a password store; untick it to be asked each time.
-   This needs `libsecret` (the `secret-tool` program): without it the box
-   can't be ticked, and you're asked each time you connect. It also needs a
-   keyring that is running, such as KWallet; if none is, nothing is saved.
+   on this computer** starts unchecked. Tick it to save the password in
+   your keyring. Passwords you saved earlier still work.
+   On Linux this needs `libsecret` (the `secret-tool` program) and a running
+   keyring such as KWallet. On a Mac the app uses Keychain.
    A password is only saved once it has worked, and
    a saved password that stops working is forgotten and asked for again.
 
@@ -178,10 +180,10 @@ ssh-copy-id -p 22 user@sftp.example.com
 
 ### The window
 
-- **Header** (one slim row): the app's name, the server you're using (click
-  it to switch servers), whether you're connected, the **Settings** button
-  and the **☰** menu. For a plain FTP server, the header says
-  "FTP, not encrypted" beside the server's name.
+- **Header** shows the current server, connection type and status,
+  **Settings** and the **☰** menu. Click the server name or focus it with
+  `Tab` and press `Space` to switch servers. Plain FTP shows
+  "FTP, not encrypted" beside the connection status.
 - **Left: This computer.** The folder open here is where downloads go.
 - **Right: the server.** A folder tree and the current folder's files.
 - **Bottom: Transfers.** Every download and upload, one row each.
@@ -209,7 +211,9 @@ Both panes work the same way:
 - `F5` lists the folder again.
 - Click a column title to sort by it; drag the edge between two titles to
   resize. Right-click the titles for **Fit columns to the window**. Widths
-  and sort order are remembered.
+  and sort order are remembered. With automatic sizing, a narrow pane
+  can hide **Modified** and then **Size** to keep names readable. Widen
+  the pane to bring them back, or point at a file to check its size.
 
 **This computer.** The button at the right of the "This computer" title
 names the place you're in. It lists your Downloads folder, your home
@@ -235,7 +239,10 @@ steps aside by itself when the window is too narrow for the names.
 - **Ticks stay when you change folder**, so you can collect things from
   several places and transfer them together.
 - The bar under each list sums up what's ticked ("5 items in 2 folders ·
-  31 GB"). Folders on the server are measured as you tick them.
+  31 GB"). Folders on the server are measured as you tick them. When
+  there's room, the destination appears beside **Upload** or **Download**.
+  With both sides ticked, the side you last added to gets the highlighted
+  button.
 
 ### Downloading
 
@@ -332,14 +339,18 @@ files shows the first 20,000. A folder you upload has no file rows.
 
 ### Pausing, resuming and trying again
 
-Point at a row, or select it, and its main action (**Pause**, **Resume**,
-**Try again**, **Open folder**, **Show on the server**) appears as a small
-button at its end. `Space` pauses or resumes the selected rows.
+Use the button at the end of a row to **Pause**, **Resume** or **Try again**.
+Point at a finished row or select it to see **Open folder** or **Show on
+the server**. `Space` pauses or resumes the selected rows.
 Select one or several and right-click for more: **Details**, **Copy server
 path**, the Move items and **Remove from list**. Double-click or `Enter`
 opens **Details**.
 
-A resumed download carries on from where it stopped, not from the start.
+When the app opens, it shows the saved list while it checks how much of
+each unfinished download is on disk. If you resume one during this check,
+it says **Checking saved progress…** and starts when the check finishes
+and a transfer slot is available. Changing the preparation folder leaves
+existing partial downloads in their original location.
 
 The header shows **Pause all** (two or more running or waiting), **Resume
 all** (two or more paused), **Try all again** (two or more couldn't finish)
@@ -533,7 +544,10 @@ after you save them.
 | **Advanced:** Preparation folder for Windows-formatted drives | `~/.cache/ftptus/staging` | a disk, or **Browse…** | Where downloads for NTFS, exFAT and FAT drives are prepared; warns if you pick a Windows-formatted disk or one held in memory |
 | **Advanced:** Detailed logs for troubleshooting | Off | on, off | Writes much more into each transfer's technical log (lftp's `debug 8`): every FTP command and reply, and ssh's messages for SFTP; the password is always hidden |
 
-**Restore defaults** puts these options back to how they started; press
+If many desktop notifications are waiting, the app combines them into
+one reminder. **Transfers** still shows each result.
+
+**Restore defaults** puts these options back to how they started. Press
 **Save** to keep them. The server details stay as they are.
 
 The server's own details (connection type, address, user name, port, sign-in

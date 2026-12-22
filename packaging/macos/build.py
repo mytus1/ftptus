@@ -586,14 +586,28 @@ def precompile(site: Path, stdlib: Path) -> None:
         log(f"skipping precompile: this is Python {sys.version_info[0]}.{sys.version_info[1]}")
         return
     import compileall
-    compileall.compile_dir(str(stdlib), quiet=1, workers=0,
-                           invalidation_mode=__import__("py_compile").PycInvalidationMode.UNCHECKED_HASH)
+    if not compileall.compile_dir(
+        str(stdlib), quiet=1, workers=4, stripdir=str(stdlib),
+        invalidation_mode=__import__("py_compile").PycInvalidationMode.UNCHECKED_HASH,
+    ):
+        sys.exit("bytecode compilation failed")
 
 
 def verify(app: Path) -> None:
     """Every Mach-O file in the bundle is thin arm64 with a signature that
     matches it; nothing is left pointing at Homebrew or at this computer."""
     problems = []
+    contents = app / "Contents"
+    site = contents / "Resources" / "python" / "lib" / f"python{PY_SHORT}" / "site-packages"
+    for path in (site / "ftptus/ui/main_window.py", site / "ftptus/macos/keychain.py",
+                 site / "keyring/backends/macOS/api.py", site / "psutil/__init__.py",
+                 site / "PySide6/Qt/plugins/platforms/libqcocoa.dylib"):
+        if not path.is_file():
+            problems.append(f"missing {path.relative_to(app)}")
+    for path in (contents / "MacOS" / APP_TITLE, contents / "MacOS" / f"{APP_TITLE}-python",
+                 contents / "Resources/lftp/bin/lftp"):
+        if not path.is_file() or not os.access(path, os.X_OK):
+            problems.append(f"missing or not executable: {path.relative_to(app)}")
     count = 0
     for path in app.rglob("*"):
         if path.is_symlink() or not path.is_file() or not macho_kind(path):

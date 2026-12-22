@@ -168,12 +168,45 @@ def watch_transfers(manager, closing) -> TransferActivity | None:
         return None
     activity = TransferActivity()
 
-    def refresh(*_args) -> None:
-        activity.running(any(job.phase.is_active for job in manager.jobs))
+    # Progress signals are frequent. Track only changed jobs instead of
+    # walking a large, mostly finished queue for every single update.
+    jobs = {}
+    active = set()
 
-    for signal in (manager.jobs_reset, manager.job_added, manager.job_changed,
-                   manager.job_removed, manager.job_finished):
-        signal.connect(refresh)
+    def refresh() -> None:
+        jobs.clear()
+        jobs.update((job.id, job) for job in manager.jobs)
+        active.clear()
+        active.update(jid for jid, job in jobs.items() if job.phase.is_active)
+        activity.running(bool(active))
+
+    def changed(jid, *_args) -> None:
+        job = jobs.get(jid)
+        if job is None:
+            return
+        if job.phase.is_active:
+            active.add(jid)
+        else:
+            active.discard(jid)
+        activity.running(bool(active))
+
+    def added(jid) -> None:
+        if not manager.jobs or manager.jobs[-1].id != jid:
+            refresh()
+            return
+        jobs[jid] = manager.jobs[-1]
+        changed(jid)
+
+    def removed(jid) -> None:
+        jobs.pop(jid, None)
+        active.discard(jid)
+        activity.running(bool(active))
+
+    manager.jobs_reset.connect(refresh)
+    manager.job_added.connect(added)
+    manager.job_changed.connect(changed)
+    manager.job_finished.connect(changed)
+    manager.job_removed.connect(removed)
     closing.connect(activity.release)
     refresh()
     return activity

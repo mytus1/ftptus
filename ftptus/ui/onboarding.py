@@ -25,6 +25,7 @@ import re
 import shlex
 import sys
 from collections.abc import Callable
+from urllib.parse import unquote
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QRegularExpression, QSize, Qt, QTimer
 from PySide6.QtGui import (
@@ -40,7 +41,7 @@ from PySide6.QtWidgets import (
 from .. import APP_TITLE, rclone_import
 from ..config import DEFAULT_PORTS, PROTOCOL_LABELS, PROTOCOLS
 from ..validation import (
-    ANONYMOUS_USER, is_anonymous, is_valid_host, is_valid_password, is_valid_user,
+    ANONYMOUS_USER, is_anonymous, is_safe_remote_path, is_valid_host, is_valid_password, is_valid_user,
 )
 from . import theme
 from .theme import L, M, RADIUS, S, XL, XS, colors, font, set_role
@@ -299,8 +300,8 @@ class _JourneyArt(QWidget):
         right = QPointF(r.center().x() + gap, cy)
         cap_font = font("caption")
         for centre, names, caption in (
-            (left, ("folder-cloud", "network-server"), "The server"),
-            (right, ("computer", "computer-laptop"), "This computer"),
+            (left, ("computer", "computer-laptop"), "This computer"),
+            (right, ("folder-cloud", "network-server"), "The server"),
         ):
             p.setPen(QPen(c.border, 1))
             p.setBrush(c.surface)
@@ -320,8 +321,8 @@ class _JourneyArt(QWidget):
         dots.setDashPattern([0.01, 2.6])
         dots.setCapStyle(Qt.RoundCap)
         p.setPen(dots)
-        p.drawLine(QPointF(x0, cy - lane), QPointF(x1 - 4, cy - lane))     # to this computer
-        p.drawLine(QPointF(x0 + 4, cy + lane), QPointF(x1, cy + lane))     # to the server
+        p.drawLine(QPointF(x0, cy - lane), QPointF(x1 - 4, cy - lane))     # to the server
+        p.drawLine(QPointF(x0 + 4, cy + lane), QPointF(x1, cy + lane))     # to this computer
         head = QPen(c.accent, 2.4)
         head.setCapStyle(Qt.RoundCap)
         head.setJoinStyle(Qt.RoundJoin)
@@ -710,20 +711,23 @@ def _to_port(value, fallback=DEFAULT_PORT) -> int:
     return port if 1 <= port <= 65535 else int(fallback or DEFAULT_PORT)
 
 
-def _split_address(text: str) -> tuple[str, str, str]:
-    """Be kind to pasted addresses: 'sftp://me@box.example.com:2222/data'
-    -> ('box.example.com', 'me', '2222').  Missing parts come back empty."""
+def _split_address(text: str) -> tuple[str, str, str, str]:
+    """Split a server address, keeping a pasted start folder and IPv6 brackets.
+    Discard embedded passwords. Sign-in has a separate masked field.
+    """
     text = text.strip()
     text = re.sub(r"^[a-z][a-z0-9+.-]*://", "", text, flags=re.I)
-    text = text.split("/", 1)[0]
+    text = re.split(r"[?#]", text, maxsplit=1)[0]
+    text, slash, folder = text.partition("/")
     user = ""
     if "@" in text:
         user, _, text = text.rpartition("@")
+        user = user.partition(":")[0]
     port = ""
-    m = re.fullmatch(r"(.+?):(\d{1,5})", text)
-    if m and text.count(":") == 1:
-        text, port = m.group(1), m.group(2)
-    return text.strip(), user.strip(), port
+    m = re.fullmatch(r"(\[[^]]+\]|[^:]+):([0-9]{1,5})", text)
+    if m:
+        text, port = m.groups()
+    return text.strip(), user.strip(), port, slash + folder
 
 
 class SetupWizard(_FriendlyDialog):
@@ -811,9 +815,9 @@ class SetupWizard(_FriendlyDialog):
         headline.setAlignment(Qt.AlignHCenter)
         lay.addWidget(headline)
         intro = _paragraph(
-            "Bring files from the server to your computer or a drive, or send yours "
-            "up to the server. It's quick, and it picks up where it left off if "
-            "anything gets interrupted.", role="muted")
+            "Your computer is on the left and the server is on the right. "
+            "Tick files or folders on either side to transfer them to the other.",
+            role="muted")
         intro.setAlignment(Qt.AlignHCenter)
         intro.setContentsMargins(L, 0, L, 0)
         lay.addWidget(intro)
@@ -822,8 +826,8 @@ class SetupWizard(_FriendlyDialog):
         self.welcome_note = Note({
             "rclone": "Good news: we already found the server details, so this is quick.",
             "saved": "The server details are already saved, so this is quick.",
-        }.get(self.source, "You'll need the server address and user name. They're in "
-                           "the welcome email from your hosting provider."))
+        }.get(self.source, "Have your server address and user name ready. "
+                           "You can also paste a server address on the next screen."))
         lay.addWidget(self.welcome_note)
         return page
 
@@ -1121,7 +1125,10 @@ class SetupWizard(_FriendlyDialog):
         wanted = _scheme_protocol(self.address.text(), self.protocol())
         if wanted and wanted != self.protocol():
             self.set_protocol(wanted)
-        host, user, port = _split_address(self.address.text())
+        host, user, port, folder = _split_address(self.address.text())
+        if wanted and folder and not self.folder_field.text():
+            self.folder.setText(unquote(folder))
+            self.set_advanced_open(True)
         if host != self.address.text():
             self.address.setText(host)
         if user and not self.user_field.text():
@@ -1157,7 +1164,13 @@ class SetupWizard(_FriendlyDialog):
             problems.append((self.port_field,
                              "The port should be a number from 1 to 65535 — usually "
                              f"{DEFAULT_PORTS[self.protocol()]}."))
-        for field in (self.address_field, self.user_field, self.port_field):
+        folder = self.folder_field.text()
+        if folder and not is_safe_remote_path("/" + folder):
+            self.set_advanced_open(True)
+            problems.append((self.folder_field,
+                             "Check the folder name. Remove hidden characters and any "
+                             "‘.’ or ‘..’ path components."))
+        for field in (self.address_field, self.user_field, self.port_field, self.folder_field):
             field.set_error("")
         for field, message in problems:
             field.set_error(message)
@@ -1506,7 +1519,7 @@ class PasswordPrompt(_FriendlyDialog):
         self.password.textEdited.connect(self._clear_error)
 
         self.save = QCheckBox("Remember on this computer")
-        self.save.setChecked(bool(can_save))
+        self.save.setChecked(False)
         self.save.setEnabled(bool(can_save))
         keeper = ("password keeper (such as KWallet)" if _is_kde() else
                   "Keychain" if sys.platform == "darwin" else "password keeper")
