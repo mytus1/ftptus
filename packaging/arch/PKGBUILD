@@ -4,7 +4,7 @@
 # the git commit you're on, fills in the checksum, runs makepkg and namcap.
 
 pkgname=ftptus
-pkgver=1.1.1   # build.sh sets this from ftptus.__version__
+pkgver=1.2.0rc1   # build.sh sets this from ftptus.__version__ (1.2.0-rc.1)
 pkgrel=1
 # Development versions went up to 1.4.3 before the first release was
 # numbered 1.0.0; the epoch makes pacman count 1:1.0.0 as newer than them.

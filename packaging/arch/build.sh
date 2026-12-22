@@ -2,17 +2,35 @@
 # Build the pacman package from the current git commit.
 #   ./build.sh            leave ftptus-1:<version>-1-any.pkg.tar.zst here
 #   ./build.sh --install  …and install it with pacman (asks for your password)
+#   ./build.sh --version  print the package version and stop, building nothing
 #
 # The build runs in a temporary folder, so the PKGBUILD in the repository is
 # never modified (its checksum is filled in on the temporary copy) and makepkg's
 # src/ and pkg/ folders never appear in the source tree.
 set -euo pipefail
 
+case "${1:-}" in
+  ""|--install|--version) ;;
+  *) echo "usage: $0 [--install | --version]" >&2; exit 2 ;;
+esac
+
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(git -C "$here" rev-parse --show-toplevel)
 name=ftptus
-version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$repo/ftptus/__init__.py")
+version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$here/../../ftptus/__init__.py")
 [ -n "$version" ] || { echo "error: couldn't read __version__" >&2; exit 1; }
+# pacman versions can't contain "-". A candidate shown as 1.2.0-rc.1 is
+# packaged as 1.2.0rc1, the wheel's own spelling, which pacman sorts after
+# 1.1.1 and before 1.2.0. The source archive and its folder use it too.
+pkgver=$(printf '%s\n' "$version" | sed -E 's/-(a|b|rc)\.?([0-9]+)$/\1\2/')
+if ! [[ $pkgver =~ ^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?$ ]]; then
+  echo "error: can't make a package version from __version__ = \"$version\"" >&2
+  exit 1
+fi
+if [ "${1:-}" = "--version" ]; then
+  echo "$pkgver"
+  exit 0
+fi
+repo=$(git -C "$here" rev-parse --show-toplevel)
 
 missing=()
 for pkg in base-devel python-build python-installer python-setuptools python-wheel; do
@@ -32,11 +50,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/$name-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 cp "$here/PKGBUILD" "$work/"
-git -C "$repo" archive --format=tar.gz --prefix="$name-$version/" \
-  -o "$work/$name-$version.tar.gz" HEAD
+git -C "$repo" archive --format=tar.gz --prefix="$name-$pkgver/" \
+  -o "$work/$name-$pkgver.tar.gz" HEAD
 
 cd "$work"
-sed -i "s/^pkgver=.*/pkgver=$version/" PKGBUILD
+sed -i "s/^pkgver=.*/pkgver=$pkgver/" PKGBUILD
 updpkgsums >/dev/null
 makepkg --force --cleanbuild
 

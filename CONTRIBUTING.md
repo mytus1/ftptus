@@ -117,19 +117,29 @@ explains the runtime dependencies that can generate warnings.
 
 Give each candidate a distinct identity, starting with `1.2.0-rc.1` then
 `1.2.0-rc.2` if revised. Reserve `1.2.0` for the verified stable build.
-The following packaging changes are pending.
+Set the displayed version in `ftptus/__init__.py` only. About,
+`ftptus --version` and the Mac zip name show it as written.
 
-1. Set the display version in `ftptus/__init__.py`. Check the normalized
-   wheel version and update the [changelog](CHANGELOG.md) and
-   [AppStream metadata](data/ftptus.metainfo.xml) for the release.
-2. Map the candidate to `1.2.0rc1` in both `packaging/arch/build.sh` and
-   `packaging/arch/PKGBUILD`. Use the same value for the source archive,
-   directory and package. Keep `epoch=1` for upgrades from early builds.
-   Both comparisons below must return `-1`.
-3. In `packaging/macos/build.py`, check the bundle version fields separately
-   from the displayed version and zip name. Verify the candidate can be
-   distinguished from earlier builds in About and the package metadata.
-4. Record the source commit, filenames and test results. Build and check
+| Where | `1.2.0-rc.1` becomes |
+| --- | --- |
+| Wheel | `1.2.0rc1` (setuptools normalizes it) |
+| Arch package, source archive and folder | `1:1.2.0rc1-1` (`build.sh`) |
+| Mac `CFBundleShortVersionString` and `CFBundleVersion` | `1.2.0rc1` (`bundle_version()` in `build.py`) |
+| Mac zip | `FTPtus-1.2.0-rc.1-macOS-arm64.zip` |
+| AppStream release | `1.2.0~rc1`, `type="development"` |
+
+Only `a`, `b` and `rc` suffixes in the form `-rc.N` are accepted. Both
+builders refuse anything else. `tests/unit/test_release_version.py` checks
+that both builders and the wheel agree. Keep `epoch=1` for upgrades from
+early builds. Before building a candidate:
+
+1. Update the [changelog](CHANGELOG.md) and the
+   [AppStream release](data/ftptus.metainfo.xml). Its date must be the day
+   the candidate is tagged. Run `appstreamcli validate --no-net` on it.
+2. Run `./packaging/arch/build.sh --version` and the two comparisons
+   below. Both must return `-1`.
+3. Commit, then build both packages from a clean checkout of that commit.
+   Record the source commit, filenames and test results. Build and check
    both packages again after any change to the release commit.
 
 ```bash

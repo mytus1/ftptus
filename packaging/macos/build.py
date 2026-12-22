@@ -35,6 +35,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -507,6 +508,19 @@ def bundle_lftp(bottles: dict, contents: Path) -> None:
     log(f"lftp bundled with {len(done) - 1} libraries (needs macOS {version} or newer)")
 
 
+def bundle_version(version: str) -> str:
+    """The version Finder and Launch Services read: 1.2.0-rc.1 becomes
+    1.2.0rc1, as in the wheel and the Arch package. A dash makes macOS
+    misread the number, and dropping the candidate part would make it look
+    like the stable release. Apple's all-number form only matters on the
+    App Store. About, --version and the zip keep the displayed version."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)*)(?:-(a|b|rc)\.?(\d+))?", version)
+    if not match:
+        raise ValueError(f"can't make a bundle version from {version!r}")
+    number, stage, count = match.groups()
+    return number + (f"{stage}{count}" if stage else "")
+
+
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -517,8 +531,8 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleIdentifier</key><string>{identifier}</string>
   <key>CFBundleIconFile</key><string>{title}.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>{version}</string>
-  <key>CFBundleVersion</key><string>{version}</string>
+  <key>CFBundleShortVersionString</key><string>{bundle_version}</string>
+  <key>CFBundleVersion</key><string>{bundle_version}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSMinimumSystemVersion</key><string>{minimum}</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
@@ -694,7 +708,8 @@ def build(python: Path, wheels: Path, bottles: dict) -> int:
     bundle_lftp(bottles, contents)
     log("Info.plist, start-up script, icon")
     (contents / "Info.plist").write_text(INFO_PLIST.format(
-        title=APP_TITLE, identifier=IDENTIFIER, version=__version__, minimum=MACOS_TARGET))
+        title=APP_TITLE, identifier=IDENTIFIER, bundle_version=bundle_version(__version__),
+        minimum=MACOS_TARGET))
     (contents / "PkgInfo").write_text("APPL????")
     launcher = contents / "MacOS" / APP_TITLE
     launcher.write_text(LAUNCHER.format(title=APP_TITLE))

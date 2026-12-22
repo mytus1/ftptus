@@ -31,10 +31,12 @@ stay on the build machine. Rebuild from source in a clean checkout.
 
 ### Next work
 
-1. **Prepare the first candidate.** Follow the [versioning checklist](../CONTRIBUTING.md#versioning-review-builds).
-   The current build scripts copy the app version directly. Handle the
-   Arch and Mac version formats before changing it. No candidate has
-   been tagged or published.
+1. **Build the first candidate.** The app reports `1.2.0-rc.1`. The Arch
+   package and Mac bundle use `1.2.0rc1`, as the
+   [versioning checklist](../CONTRIBUTING.md#versioning-review-builds)
+   describes. Set the AppStream date to the tag day, commit, then build
+   both packages from a clean checkout of that commit. No candidate has
+   been built, tagged or published.
 2. **Test the resulting packages** on Linux and Apple Silicon. Record the
    commit and results beside the [existing checks](#verification-and-limits).
    The [platform checklist](#what-remains-platform-dependent) distinguishes
@@ -65,8 +67,13 @@ time. If the folder is absent, follow the
 [build instructions](../CONTRIBUTING.md#building-and-checking-packages)
 in a fresh checkout. The source and tests are all tracked in Git.
 
-The planned first release candidate is **1.2.0-rc.1**. The existing
-installers retain their original labels. The stable **1.2.0** release
+The first release candidate is **1.2.0-rc.1**. The existing
+installers retain their original labels. On the original review machine,
+`packaging/arch/ftptus-1:1.1.1-1-any.pkg.tar.zst` was accidentally rebuilt
+from `972f486` on 2026-12-22. It was renamed to
+`ftptus-1:1.1.1-1-any.REVIEW-972f486-not-stable.pkg.tar.zst`. Use the
+GitHub release asset as the stable 1.1.1 package. `build.sh` now rejects
+unknown options. The stable **1.2.0** release
 is pending the [remaining platform checks](#what-remains-platform-dependent).
 
 ## Findings and decisions
