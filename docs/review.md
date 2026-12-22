@@ -4,7 +4,7 @@
 
 **Work on `codex/desktop-review`.** Both desktop review passes are in
 `fa141b2`. Fixes from the [whole-project review](#whole-project-review)
-follow the version commit `329c583`. The desktop changes cover the two-pane interface, sign-in, transfer
+are in `1aa570c`. The desktop changes cover the two-pane interface, sign-in, transfer
 recovery, accessibility and resource use. GitHub's default branch
 `main` still points to the published `v1.1.1`. A plain clone opens that
 older code.
@@ -33,12 +33,13 @@ stay on the build machine. Rebuild from source in a clean checkout.
 ### Next work
 
 1. **Build the first candidate** from a commit that contains the
-   whole-project fixes, never from `329c583`. The app reports `1.2.0-rc.1`. The Arch
+   whole-project fixes (`1aa570c` or later), never from `329c583`. The app reports `1.2.0-rc.1`. The Arch
    package and Mac bundle use `1.2.0rc1`, as the
    [versioning checklist](../CONTRIBUTING.md#versioning-review-builds)
    describes. Set the AppStream date to the tag day, commit, then build
-   both packages from a clean checkout of that commit. No candidate has
-   been built, tagged or published.
+   both packages from a clean checkout of that commit. A trial Arch build
+   of `1aa570c` succeeded, but no candidate has been tagged or published.
+   Read the whole README before tagging.
 2. **Test the resulting packages** on Linux and Apple Silicon. Record the
    commit and results beside the [existing checks](#verification-and-limits).
    The [platform checklist](#what-remains-platform-dependent) distinguishes
@@ -117,6 +118,13 @@ failing; all previews, with accessibility at 100%, 150% and 200%; the desktop
 smoke test; 142 of 142 FTP and FTPS checks; 12 of 12 Samba checks; and 2,000
 soak transfers with steady threads and descriptors.
 
+A trial Arch package built from a clean clone of `1aa570c` with `build.sh`.
+The package check passed: every app file matched, and the unpacked app
+opened on the desktop. It wasn't installed. Its unit run passed: 1,592 tests, 26 skipped. That run uses one process, so
+some widget classes skip themselves and run in a process of their own.
+Build with the default temporary folder. Under a long `TMPDIR`, two live SFTP
+tests fail because the messages they compare shorten long paths.
+
 **Known limits:**
 
 - Files inside a partly downloaded folder aren't tracked one by one. If
@@ -131,7 +139,7 @@ soak transfers with steady threads and descriptors.
   as "Name (2)" and leaves the old partial file.
 
 **Not verified:** the Mac changes on a Mac, real NFS and exFAT drives, SSH
-jump hosts, and a full Arch or Mac package build. The hashes in `pins.json`
+jump hosts, and a full Mac package build. The hashes in `pins.json`
 come from the existing download cache and were not checked against a second
 source.
 
