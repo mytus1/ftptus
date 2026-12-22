@@ -5,12 +5,16 @@ control, so security reports are very welcome.
 
 ## Reporting a problem
 
-Please report security problems privately, not in a public issue: use
-**Report a vulnerability** on the project's GitHub page
-(<https://github.com/mytus1/ftptus/security/advisories/new>).
-Say what you found, how to reproduce it, and which version you used
-("About FTPtus" in the ☰ menu shows it, as does `ftptus --version`). You
-should get an answer within a week.
+GitHub private vulnerability reporting is currently disabled for this
+repository. To request a private contact, open a
+[GitHub issue](https://github.com/mytus1/ftptus/issues/new) with only
+the request for a private channel. Keep technical details, credentials,
+logs and personal information out of public issues.
+
+Once a private channel is agreed, include the version, platform and
+steps to reproduce with fictional data. For a development build include
+the source commit if known. The [first review builds](docs/review.md#build-history)
+share the published version number.
 
 Bugs that aren't security problems go in the
 [issue tracker](https://github.com/mytus1/ftptus/issues).
@@ -23,14 +27,12 @@ in detail. In short:
 - **Passwords never appear on a command line**, where other users could
   read them with `ps`. lftp gets its commands, password included, on its
   standard input, and those commands are never written to disk.
-- **Passwords are saved only with Remember on this computer.** That box is
-  ticked by default when a password store is available; untick it to be
-  asked each time. A password is saved only after it has worked, and only
-  in the desktop's password store: KWallet or another Secret Service keyring, through
-  `secret-tool` (from `libsecret`), with the password on its standard input.
-  Without `libsecret` and a running keyring, nothing is saved and you're
-  asked each time you connect. On macOS, the Keychain is used. The
-  settings file never holds a password.
+- **Remember on this computer** starts unchecked on the review branch.
+  Published 1.1.1 selects it by default when a password store is available.
+  FTPtus saves a password only after successful sign-in with the option
+  selected. Linux uses a Secret Service keyring through `secret-tool`.
+  macOS uses the Keychain. Saved passwords remain available after updating.
+  The settings file never holds a password.
 - **Servers are not trusted.** File and folder names from a server can be
   anything a filesystem allows, so names with control characters, Unicode
   direction overrides, `..` or `/` are never listed, put in an lftp

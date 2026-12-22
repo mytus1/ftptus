@@ -1,16 +1,16 @@
 # The FTPtus guide
 
-Everything about FTPtus in one place. The [README](../README.md) is the short
-version.
+This guide describes the desktop review branch. For the published build,
+see the [1.1.1 guide](https://github.com/mytus1/ftptus/blob/v1.1.1/docs/guide.md).
+The [README](../README.md) gives a short overview.
 
-FTPtus is a file transfer program for Linux (KDE and other Qt desktops) that
+FTPtus is a file transfer program for Linux and Apple Silicon Macs that
 works with **SFTP, FTPS and FTP** servers. The window shows your computer on
 the left and the server on the right, with the list of transfers below. Tick
 files and folders on one side and press **Download** or **Upload**. Each
 transfer is run by **lftp**, a long-standing transfer program. It fetches
 each download in several parts at once (16 by default), so a download from
-a distant server isn't held to the speed of one connection. It runs on
-Linux and on Apple Silicon Macs (see [macOS](#macos)).
+a distant server isn't held to the speed of one connection.
 
 **Contents:** [Install](#install) ·
 [First run](#first-run) ·
@@ -43,7 +43,9 @@ sudo pacman -U ~/Downloads/ftptus-1.1.1.1-1-any.pkg.tar.zst
 **macOS:** see [macOS](#macos).
 
 **Building it yourself.** On Arch or CachyOS, build the package from a copy
-of this repository and install it:
+of this repository and install it. The clone below uses the default
+branch. To work on the reviewed changes, use the
+[development checkout](review.md#resume-here) instead.
 
 ```bash
 sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel namcap
@@ -71,6 +73,7 @@ Everything it needs comes from the official repositories: `pyside6`,
 | --- | --- |
 | `libsecret` | **Remember on this computer**: keeps the password in KWallet or another Secret Service keyring |
 | `libnotify` | Desktop notifications when a transfer finishes or fails |
+| `kio-fuse` | Open an `smb://` share from Dolphin in This computer |
 | `rclone` | Setup fills in the details of an SFTP or FTP remote you already have in rclone |
 
 **Updating.** Install the new release's package the same way. If you built
@@ -152,8 +155,10 @@ installing the package, or the launcher keeps starting the checkout.
      can trust the new one or not.
 
 4. **Remembering the password.** When a password is asked for, **Remember
-   on this computer** starts unchecked. Tick it to save the password in
-   your keyring. Passwords you saved earlier still work.
+   on this computer** starts unchecked in the review build. Published
+   1.1.1 selects it when a password store is available. Leave it ticked
+   only if you want to save the password. Previously saved passwords
+   still work.
    On Linux this needs `libsecret` (the `secret-tool` program) and a running
    keyring such as KWallet. On a Mac the app uses Keychain.
    A password is only saved once it has worked, and
@@ -373,12 +378,14 @@ switches back to the queue order; dragging is refused with a hint.
 ### Removing, and Undo
 
 `Delete` (or **Remove from list**) takes the selected rows off the list.
-Whatever was already transferred stays where it is.
+Files already saved at their destination stay there. Removing a transfer
+also deletes its resume records and any partial copy in the preparation
+folder. **Pause** instead if you intend to resume later.
 
-- Finished and failed transfers go at once.
-- A transfer that is running, waiting or paused is paused first, and a
-  notice offers **Undo** for 8 seconds (or press `Ctrl+Z`). After that it's
-  removed for good.
+- If all selected transfers are finished or failed, removal is immediate.
+- If any are running, waiting or paused, FTPtus pauses active transfers
+  in the selection and offers **Undo** for 8 seconds (or press `Ctrl+Z`).
+  After that the removal is permanent.
 
 **Clear finished** takes every finished transfer off the list; ones that
 couldn't finish stay.
@@ -427,10 +434,10 @@ existing window forward.
 
 ## External drives and network shares
 
-### Never filling a drive
+### Free space during downloads
 
-A download never fills the drive it writes to, whether that's the
-destination or the preparation folder:
+FTPtus checks free space on local drives, including the drive that holds
+the preparation folder. A network share reports its own space errors.
 
 - Before it starts, it has to fit beside what the other downloads running
   on the same drive still need, and leave the drive's **safety floor** free:
@@ -912,12 +919,12 @@ and uploads ask before replacing anything on the server.
 **Passwords.**
 
 * A password never appears on a command line, where other users could read
-  it with `ps`. lftp gets it on its standard input; the keyring gets it on
-  `secret-tool`'s standard input.
-* A password is saved only when you tick **Remember on this computer** and
-  a keyring is available (KWallet or another Secret Service keyring, through
-  `libsecret`). Otherwise nothing is saved and you're asked each time. The
-  settings file never holds a password.
+  it with `ps`. lftp receives it on standard input. Linux uses the standard
+  input of `secret-tool` and macOS uses the Keychain API.
+* A password is saved only when you select **Remember on this computer** and
+  a password store is available (KWallet or another Secret Service keyring
+  on Linux, Keychain on macOS). Otherwise nothing is saved and you're
+  asked each time. The settings file never holds a password.
 * lftp's scripts are never written to disk. lftp's transfer log and command
   history are switched off, and the app's own logs never contain the
   password, not even with **Detailed logs** on (lftp's own output is
@@ -1001,55 +1008,10 @@ Qt, `coredumpctl info ftptus` shows where.
 
 ## Tests
 
-Unit tests (offline and sandboxed; they also run during the package build):
-
-```bash
-python -m unittest discover -s tests/unit -t .
-```
-
-Some of them talk to real servers that the tests start on 127.0.0.1:
-
-* `test_ftp_live.py` (the server pane's connection and certificate trust) and
-  `test_lftp_ftp_live.py` / `test_lftp_upload_live.py` (the real lftp,
-  downloading and uploading) use local FTP, FTPS and implicit-FTPS servers
-  when `python-pyftpdlib` and `python-pyopenssl` are installed;
-* `test_sftp_live.py` runs an SSH server inside the test (asyncssh) to check
-  the real SFTP browsing code: sign-in, host keys, listings, hostile names,
-  lost connections;
-* `test_lftp_upload_live.py` also starts `sshd` as you on 127.0.0.1, with
-  throwaway keys and settings, for SFTP uploads.
-
-Each skips itself if what it needs isn't there. `tests/ftp_e2e.py` drives the
-real window against those FTP servers: it trusts a self-signed certificate,
-browses, downloads and uploads files and folders over each kind (checking
-every byte), and makes, renames and deletes on the server. It doesn't skip:
-without `python-pyftpdlib` and `python-pyopenssl` it stops with an error.
-
-Interface previews render every part of the window in every state, in light
-and dark, offscreen and with made-up drives and data:
-
-```bash
-for f in tests/previews/*.py; do python3 "$f"; done
-```
-
-`tests/smoke_gui.py` checks the main journeys in your real desktop session
-(offline; one window opens briefly).
-
-The tests always put the app's own files in a temporary folder of their
-own and delete only that folder at the end, so a `FTPTUS_HOME` you have set
-for a portable copy is left alone.
-
-The same tests run on a Mac too. Tests of Linux's own interfaces (`/proc`,
-the mount table, `secret-tool`, `notify-send`, the desktop trash, Linux
-wording) skip themselves there, and `test_macos*.py` tests what stands in
-for them; tests that need names that aren't UTF-8, or two names that differ
-only in capitals, skip on a disk that can't store them.
-
-`tests/acceptance.py` runs live acceptance tests against a real server and
-**downloads real data**; see `python3 tests/acceptance.py --help`.
-
-Before publishing, `python3 tools/privacy_check.py --history` checks every
-commit for personal details (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+See [Running the checks](../CONTRIBUTING.md#running-the-checks) for setup,
+unit tests, interface previews, local transfer tests and package checks.
+These use temporary app data. The separate `tests/acceptance.py` script
+connects to a real server and downloads real files.
 
 ## macOS
 
@@ -1150,8 +1112,8 @@ images; a USB stick and an NTFS drive haven't been tried yet), a real
 logout, and macOS's question whether FTPtus may reach devices on your
 local network (answer Allow, or a server on your own network can't be
 reached; change it in **System Settings › Privacy & Security › Local
-Network**). The developers' plan and progress log are in
-[macos-port.md](macos-port.md).
+Network**). See the [native checklist](macos-port.md#native-checks)
+for checks still needed on the review build.
 
 ## Not in this version
 

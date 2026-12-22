@@ -1,10 +1,50 @@
 # FTPtus desktop review
 
-The highest priority was making it easy to answer three questions before
-transferring anything. Which server am I on? What did I select? Where will
-it go? The native Qt panes already put the two folders side by side, support
-keyboard navigation and handle very large directories. Keeping them preserves
-those benefits while leaving room for clearer feedback.
+## Resume here
+
+**Work on `codex/desktop-review`.** Both desktop review passes are in
+`fa141b2`. The changes cover the two-pane interface, sign-in, transfer
+recovery, accessibility and resource use. GitHub's default branch
+`main` still points to the published `v1.1.1`. A plain clone opens that
+older code.
+
+On another machine, start with a fresh checkout.
+
+```bash
+git clone --branch codex/desktop-review https://github.com/mytus1/ftptus.git
+cd ftptus
+git status -sb
+git log -3 --oneline --decorate
+```
+
+In an existing checkout, inspect `git status -sb` first. With a clean
+tree and no divergent commits, run `git fetch origin`,
+`git switch codex/desktop-review` and
+`git merge --ff-only origin/codex/desktop-review`. Preserve any local work
+before switching. Use a fresh checkout for clones that predate the
+repository history restart on 2026-12-05.
+
+Read [AGENTS.md](../AGENTS.md) and follow the
+[maintainer setup](../CONTRIBUTING.md#maintainer-setup). Generated
+installers, dependency caches, test output and local privacy settings
+stay on the build machine. Rebuild from source in a clean checkout.
+
+### Next work
+
+1. **Prepare the first candidate.** Follow the [versioning checklist](../CONTRIBUTING.md#versioning-review-builds).
+   The current build scripts copy the app version directly. Handle the
+   Arch and Mac version formats before changing it. No candidate has
+   been tagged or published.
+2. **Test the resulting packages** on Linux and Apple Silicon. Record the
+   commit and results beside the [existing checks](#verification-and-limits).
+   The [platform checklist](#what-remains-platform-dependent) distinguishes
+   hardware checks from the Linux archive checks.
+3. **Follow up separately** on a single Linux crash reported after adding
+   a server and connecting. It did not reproduce offscreen. Try a disposable
+   local server first. Request a redacted traceback if it recurs.
+4. **Repository settings** — GitHub private vulnerability reporting was
+   disabled at handoff. If the maintainer enables it, update
+   [SECURITY.md](../SECURITY.md).
 
 [Light theme](images/screenshot-light.png) · [Dark theme](images/screenshot-dark.png) · [Large text](images/large-type.png)
 
@@ -17,6 +57,13 @@ but reused the stable version number. The version display alone cannot
 distinguish the review builds from the stable release. On Arch, pacman
 treats the review package as a reinstall of `1:1.1.1-1`. In the review
 build, the header shows the connection type beside the connection status.
+
+The original review machine keeps those two installers under
+`dist/review/`. Treat them as historical test builds. For a local check,
+run `python3 tests/check_package.py` with one trusted archive path at a
+time. If the folder is absent, follow the
+[build instructions](../CONTRIBUTING.md#building-and-checking-packages)
+in a fresh checkout. The source and tests are all tracked in Git.
 
 The planned first release candidate is **1.2.0-rc.1**. The existing
 installers retain their original labels. The stable **1.2.0** release
@@ -55,9 +102,7 @@ and processing Qt events. The local timing comes from `run_timing()` in
 `tests/previews/local_pane.py`. These measure interface work. They cannot
 predict network throughput, peak memory or battery life.
 
-## Second pass
-
-### Opening a saved queue
+## Opening a saved queue
 
 A scan of a partially downloaded directory used to run on the interface
 thread for every unfinished download. The window now shows the saved
@@ -76,7 +121,7 @@ latency. The window still reads the queue file and performs routine cleanup
 synchronously. A share stuck on an operating system call can occupy a worker
 until it responds.
 
-### Larger text and assistive technology
+## Larger text and assistive technology
 
 At 900 pixels wide with 16-point text, the title and free-space label
 collided, and the transfer action covered part of the speed figure. The
@@ -92,7 +137,7 @@ send alerts without moving focus. The preview checks these names, keyboard
 navigation, destination descriptions and resizing at 100%, 150% and 200%
 scaling. Hearing actual speech still requires a screen reader.
 
-### Resource use
+## Resource use
 
 The loopback test transferred 2,000 files of 512 KiB in 250 batches.
 Each batch uploaded four files and downloaded four, compared all the bytes
@@ -112,7 +157,7 @@ test server now closes its event loop. The shared progress bar uses a
 value animation, removing a Qt property that Python previously reported as
 uncollectable on exit.
 
-### Platform behavior
+## Platform behavior
 
 - Both systems send desktop notifications through a single worker. A
   backlog of more than eight pending messages becomes one reminder to
@@ -128,6 +173,8 @@ uncollectable on exit.
   the working tree.
 
 ## Verification and limits
+
+These results cover the desktop changes in `fa141b2` on Linux.
 
 | Check | Result |
 | --- | --- |
@@ -152,14 +199,13 @@ account was used.
 
 ## What remains platform-dependent
 
-The Linux-built Mac archive has individually signed binaries. It lacks a
-native whole-bundle signature and notarization. Native checks still needed
-on an Apple Silicon Mac include launch from Finder, Cocoa menus, VoiceOver
-speech, Keychain prompts, desktop notifications, sleep and logout handling,
-and resuming transfers on APFS and mounted shares. The bundled lftp requires
-macOS 15 or newer. On macOS 14 the app needs a compatible local lftp.
-The Linux checks did not include listening with Orca or testing a physical
-drive unplugged during a transfer.
+- **Apple Silicon** — Run the [native checklist](macos-port.md#native-checks)
+  against the actual candidate. The review archive was built on Linux
+  with individual binary signatures. Whole-bundle signing and native
+  behavior remain unverified for this revision.
+- **Linux** — Listen to connection alerts and navigate both file lists
+  with Orca. Test loss and recovery of a removable drive during a transfer
+  with disposable data and permission to use the device.
 
-See [the test instructions](../CONTRIBUTING.md) for the package smoke test,
-the large-text preview and the repeatable local transfer test.
+See [the test instructions](../CONTRIBUTING.md#running-the-checks) for the
+package smoke test, large-text preview and repeatable local transfer test.

@@ -25,6 +25,10 @@ downloads come over many connections at once.
   <img src="docs/images/hero-light.svg" width="100%" alt="Pieces of one file travel from the server to this computer over sixteen connections at once">
 </picture>
 
+> **Development branch** · These screenshots and instructions cover the
+> desktop review. [Resume development](docs/review.md#resume-here) or see
+> the [published 1.1.1 guide](https://github.com/mytus1/ftptus/blob/v1.1.1/docs/guide.md).
+
 ## Why it exists
 
 Your internet can be fast and one download can still crawl. A distant
@@ -116,8 +120,8 @@ then. FTPtus has to be open at that time.
 ### 💾 External drives and shares
 NTFS, exFAT and FAT drives work too. If a drive is unplugged, its
 transfers wait for it. A read-only drive is refused before anything starts.
-On Linux, a share you opened in Dolphin (`smb://`) works too. A download
-never fills a drive: it stops first and keeps what it has.
+On Linux, a share you opened in Dolphin (`smb://`) works too. FTPtus checks local
+free space during downloads and keeps partial files if space runs low.
 
 </td>
 </tr>
@@ -239,10 +243,11 @@ sudo pacman -U ~/Downloads/ftptus-1.1.1.1-1-any.pkg.tar.zst
 
 Open **FTPtus** from your app launcher. Everything it needs comes from the
 official repositories. The [guide](docs/guide.md#install) lists the
-optional extras (keyring, notifications) and how to build the package
-yourself from this repository.
+optional extras (keyring, notifications, Dolphin shares) and how to build
+the package yourself from this repository.
 
-**macOS** (Apple Silicon, macOS 14 or newer): download
+**macOS** on Apple Silicon requires macOS 15 or newer for the bundled lftp.
+On macOS 14, install a compatible local lftp. Download
 `FTPtus-1.1.1-macOS-arm64.zip`, double-click it and move **FTPtus** to
 Applications. It isn't from the App Store or signed by Apple, so macOS
 refuses it the first time: go to **System Settings › Privacy & Security**
