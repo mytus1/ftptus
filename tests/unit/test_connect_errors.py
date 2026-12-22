@@ -236,8 +236,8 @@ class HostKeyScanTest(unittest.TestCase):
 
     def test_macos_ssh_keyscan_saying_broken_pipe_on_a_refused_port(self):
         port = closed_port()
-        said = mock.Mock(returncode=1, stdout="",
-                         stderr="write (127.0.0.1): Broken pipe\n" * 3)
+        said = mock.Mock(returncode=1, stdout=b"",
+                         stderr=b"write (127.0.0.1): Broken pipe\n" * 3)
         with mock.patch("subprocess.run", return_value=said):
             with self.assertRaises(RuntimeError) as caught:
                 hostkey.scan("127.0.0.1", port, timeout=5)
@@ -245,8 +245,8 @@ class HostKeyScanTest(unittest.TestCase):
                          (f"127.0.0.1 didn't accept the connection on port {port}", REFUSED))
 
     def test_ssh_keyscan_naming_an_unknown_address(self):
-        said = mock.Mock(returncode=1, stdout="",
-                         stderr="getaddrinfo sftp.example.com: Name or service not known\n")
+        said = mock.Mock(returncode=1, stdout=b"",
+                         stderr=b"getaddrinfo sftp.example.com: Name or service not known\n")
         with mock.patch("subprocess.run", return_value=said):
             with self.assertRaises(RuntimeError) as caught:
                 hostkey.scan("sftp.example.com", 22)
@@ -254,7 +254,7 @@ class HostKeyScanTest(unittest.TestCase):
                          ("Couldn't find sftp.example.com", UNKNOWN))
 
     def test_ssh_keyscan_that_waited_all_along_is_not_asked_again(self):
-        said = mock.Mock(returncode=1, stdout="", stderr="")
+        said = mock.Mock(returncode=1, stdout=b"", stderr=b"")
         clock = iter([100.0, 125.0])                  # it took the whole timeout
         with mock.patch("subprocess.run", return_value=said), \
                 mock.patch.object(hostkey, "time", mock.Mock(monotonic=lambda: next(clock))), \
@@ -270,7 +270,7 @@ class HostKeyScanTest(unittest.TestCase):
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             port = listener.getsockname()[1]
-            said = mock.Mock(returncode=1, stdout="", stderr="")
+            said = mock.Mock(returncode=1, stdout=b"", stderr=b"")
             with mock.patch("subprocess.run", return_value=said):
                 with self.assertRaises(RuntimeError) as caught:
                     hostkey.scan("127.0.0.1", port)

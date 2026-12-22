@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from ..config import MAX_SERVER_NAME, PROTOCOL_LABELS, server_label
 from .theme import M, S
-from .widgets import PrimaryButton, SecondaryButton, label, plain_tooltip
+from .widgets import PrimaryButton, SecondaryButton, label, let_go, plain_tooltip
 
 ID_ROLE = Qt.UserRole + 1
 
@@ -157,7 +157,9 @@ class ServersDialog(QDialog):
         forget = box.addButton("Forget", QMessageBox.DestructiveRole)
         box.setDefaultButton(QMessageBox.Cancel)
         box.exec()
-        return box.clickedButton() is forget
+        answer = box.clickedButton() is forget
+        let_go(box)
+        return answer
 
     def _remove(self) -> None:
         sid = self.selected_id()

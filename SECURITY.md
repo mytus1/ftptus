@@ -44,7 +44,7 @@ in detail. In short:
   before replacing anything on the server.
 - **Server identity is checked.** SFTP uses your `~/.ssh/known_hosts`, both
   when browsing and in every transfer; confirming a new server the first
-  time adds the server's keys there. FTPS accepts a certificate without
+  time adds the one key you were shown there. FTPS accepts a certificate without
   asking only when a certificate authority vouches for it and it matches
   the server's name. Any other (self-signed, expired, issued for another
   name) is used only if you trust that exact certificate.

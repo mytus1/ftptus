@@ -27,6 +27,56 @@ earlier desktop review builds still report `1.1.1`. The
   On Mac the app uses the system Keychain directly and tracks active
   transfers without scanning the whole queue for each progress update.
 
+Fixes from a review of the whole project:
+
+- **Uploads:** after an upload failed without reaching the server, **Try
+  again** could join the new file onto an older one there, or replace it
+  without asking. Now the server has to confirm the name is free first. Two
+  uploads with the same name no longer overwrite each other; the second goes
+  up as "Name (2)".
+- **Downloads finished with wrong data:** a download could end as Downloaded
+  with holes in it, or with parts of two versions, if its partial copy was
+  deleted or the file changed on the server while it was paused, or if the
+  drive can't report holes. Such a file now starts again from zero. A changed
+  upload is also sent again from the start.
+- **Your own files are left alone:** trying a download again no longer
+  overwrites a file you put there in the meantime, and moving one to a drive
+  no longer deletes your "Name.part" file.
+- **Trusting a server:** a hostile server could add a hidden key to
+  `~/.ssh/known_hosts` during the first connection, and keys that weren't
+  shown were saved too. Now only the key you're shown is saved, and **Show
+  all** is gone. To look for a wildcard key saved by an earlier version, run
+  `ssh-keygen -F never-seen.invalid`. Normally it prints nothing.
+- A key known only by IP address no longer counts for a server's name. SSH
+  agent and X11 forwarding are always off while browsing. A pasted address
+  can't put part of a password in the start folder.
+- **Adding a server** could crash the app a little later.
+- **Enter password** in Details could send one server's password to another.
+  For another saved server it now offers **Switch server**. Late news from
+  the previous server no longer affects the new one.
+- A finished item can be downloaded again.
+- Names that differ only in capitals or accents no longer download into one
+  file on drives that treat them as the same name. Characters a drive can't
+  store become `_`.
+- Folders whose names start or end with a space open correctly. Before,
+  deleting in one could trash a file from another folder.
+- Folders mounted under `/mnt` and `/media` are recognised. A drive or share
+  that stops answering no longer freezes the window; its transfers wait.
+- More than 100 saved servers are kept. Damaged settings are kept and
+  reported, and unreadable ones are never saved over. Two copies of the app
+  can't use the same transfers list.
+- Switching away from a server that doesn't answer takes a third of a second
+  instead of five. A hostile FTP listing can't freeze the window.
+- Linux notifications show names with backslashes exactly, and a file name
+  can't add a link to one.
+
+**What works differently:** resuming lists the item on the server first. An
+empty file or folder can appear at the destination while a download starts.
+Uploading to a server folder that can't be listed fails. Uploads interrupted
+in an earlier version start again if you chose Replace; others stop with
+"already on the server". SFTP browsing needs `ssh-keygen`, which comes with
+OpenSSH.
+
 ## 1.1.1
 - **A download never fills a drive any more.** One filled a system drive
   to the last byte: a download to a share opened in Dolphin is put

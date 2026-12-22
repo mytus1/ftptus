@@ -21,11 +21,14 @@ version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$here/../../ftptus/__init__.p
 # pacman versions can't contain "-". A candidate shown as 1.2.0-rc.1 is
 # packaged as 1.2.0rc1, the wheel's own spelling, which pacman sorts after
 # 1.1.1 and before 1.2.0. The source archive and its folder use it too.
-pkgver=$(printf '%s\n' "$version" | sed -E 's/-(a|b|rc)\.?([0-9]+)$/\1\2/')
-if ! [[ $pkgver =~ ^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?$ ]]; then
+# The same pattern as bundle_version() in packaging/macos/build.py. In some
+# locales bash's 0-9 also matches other scripts' digits, so they are listed.
+n='(0|[123456789][0123456789]*)'
+if ! [[ $version =~ ^$n(\.$n)*(-(a|b|rc)\.$n)?$ ]]; then
   echo "error: can't make a package version from __version__ = \"$version\"" >&2
   exit 1
 fi
+pkgver=$(printf '%s\n' "$version" | sed -E 's/-(a|b|rc)\./\1/')
 if [ "${1:-}" = "--version" ]; then
   echo "$pkgver"
   exit 0
@@ -33,7 +36,8 @@ fi
 repo=$(git -C "$here" rev-parse --show-toplevel)
 
 missing=()
-for pkg in base-devel python-build python-installer python-setuptools python-wheel; do
+for pkg in base-devel python-build python-installer python-setuptools python-wheel \
+           python-pyftpdlib python-pyopenssl; do
   pacman -Q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
 done
 if [ ${#missing[@]} -gt 0 ]; then
@@ -58,7 +62,15 @@ sed -i "s/^pkgver=.*/pkgver=$pkgver/" PKGBUILD
 updpkgsums >/dev/null
 makepkg --force --cleanbuild
 
-built=$(makepkg --packagelist)
+# With makepkg's debug option on, the list also names a ftptus-debug package,
+# which makepkg doesn't make for an "any" package.
+built=
+while IFS= read -r file; do
+  case "${file##*/}" in
+    "$name"-[0-9]*) built=$file ;;
+  esac
+done < <(makepkg --packagelist)
+[ -f "$built" ] || { echo "error: makepkg didn't leave the $name package" >&2; exit 1; }
 cp "$built" "$here/"
 pkgfile="$here/$(basename "$built")"
 

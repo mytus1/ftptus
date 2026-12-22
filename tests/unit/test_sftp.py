@@ -10,6 +10,7 @@ notify-send.
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
 import posixpath
 import stat as statmod
@@ -1112,6 +1113,8 @@ class NotifyTest(unittest.TestCase):
 
 
 # ---- hostkey and credentials -------------------------------------------------
+KEY = "ssh-ed25519 " + base64.b64encode(
+    b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k" * 32).decode()
 BAD_HOSTS = ["-oProxyCommand=touch /tmp/x", "", "a b", "host;rm", "[::1", "-", "x" * 300]
 
 
@@ -1127,7 +1130,7 @@ class HostKeyTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         p = mock.patch.object(hostkey.subprocess, "run",
-                              return_value=subprocess.CompletedProcess([], 1, "", ""))
+                              return_value=subprocess.CompletedProcess([], 1, b"", b""))
         self.run_ = p.start()
         self.addCleanup(p.stop)
 
@@ -1143,7 +1146,7 @@ class HostKeyTest(unittest.TestCase):
 
     def test_valid_host_arguments(self):
         self.run_.return_value = subprocess.CompletedProcess(
-            [], 0, "server.example ssh-ed25519 AAAA\n", "")
+            [], 0, f"[server.example]:2222 {KEY}\n".encode(), b"")
         hostkey.scan("server.example", 2222)
         cmd = self.run_.call_args_list[0].args[0]
         self.assertEqual(cmd, ["/fake/ssh-keyscan", "-T", "20", "-p", "2222",

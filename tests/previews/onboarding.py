@@ -4,7 +4,7 @@ Renders every screen in dark and light at the dialog's natural size, and
 checks the behaviour that matters: the sign-in choice lives under Advanced
 and apply_to writes auth_mode for both choices, validation, pasted
 addresses, Enter/Esc, the password prompt's reason and error, the single
-fingerprint with "Show all", and that saved details never trigger an rclone
+fingerprint, and that saved details never trigger an rclone
 lookup.  Offscreen, no network, no real rclone.
 """
 import datetime
@@ -72,12 +72,8 @@ def broken(name=None):
 ED25519 = "SHA256:Q2v8yK3pN7wXr0bLm4TfZsHcJ9eDaU1oGiV6qEyR5nM"
 ECDSA = "SHA256:hT4mWq0sLx9cB2vN8kRj3aPzY7uFgE6dCiO1nSwQe5Y"
 RSA = "SHA256:vB8nKd2mXs5Lq0rTj7cHwYe4aGpZ1uFiO9kR3xNwE6s"
-# ssh-keygen's order; ED25519 is deliberately not first.
-FINGERPRINTS = (
-    f"256 {ECDSA} {HOST} (ECDSA)\n"
-    f"256 {ED25519} {HOST} (ED25519)\n"
-    f"3072 {RSA} {HOST} (RSA)"
-)
+# As hostkey.scan gives it: the one key that will be saved.
+FINGERPRINT = f"{ED25519} (ED25519)"
 REASON = ("The server didn't accept the key on this computer. "
           "Enter your password instead.")
 WRONG = "That password didn't work. Check it and try again."
@@ -147,11 +143,6 @@ def screens() -> list[tuple[str, callable]]:
         s.host, s.user, s.port, s.auth_mode = HOST, USER, 22, "password"
         return wizard(found, s, first_run=False)
 
-    def trust_all():
-        t = TrustServerDialog(HOST, 22, FINGERPRINTS)
-        t.set_show_all(True)
-        return t
-
     def connection_ftps():
         s = Settings()
         s.host, s.user, s.port, s.protocol = HOST, "jane@example.com", 21, "ftps"
@@ -180,8 +171,7 @@ def screens() -> list[tuple[str, callable]]:
         ("wizard-error", details_error),
         ("connection", connection),
         ("connection-password", connection_password),
-        ("trust", lambda: TrustServerDialog(HOST, 22, FINGERPRINTS)),
-        ("trust-all", trust_all),
+        ("trust", lambda: TrustServerDialog(HOST, 22, FINGERPRINT)),
         ("connection-ftps", connection_ftps),
         ("connection-ftp-plain", connection_ftp),
         ("connection-ftp-guest", connection_ftp_guest),
@@ -494,7 +484,7 @@ def checks() -> None:
     check(not w.isVisible() and w.result() == QDialog.Rejected, "Esc cancels")
 
     # Trust: never by accident.  Enter and focus mean Cancel.
-    t = TrustServerDialog(HOST, 22, FINGERPRINTS)
+    t = TrustServerDialog(HOST, 22, FINGERPRINT)
     t.show()
     pump(0.05)
     check(t.cancel_button.isDefault() and not t.trust_button.isDefault(),
@@ -502,7 +492,7 @@ def checks() -> None:
     check(t.focusWidget() is t.cancel_button, "Cancel has the focus")
     QTest.keyClick(t, Qt.Key_Return)
     check(t.result() == QDialog.Rejected, "Enter declines")
-    t = TrustServerDialog(HOST, 22, FINGERPRINTS)
+    t = TrustServerDialog(HOST, 22, FINGERPRINT)
     t.show()
     pump(0.05)
     t.trust_button.click()
@@ -513,39 +503,20 @@ def checks() -> None:
     check(all(lab.textFormat() == Qt.PlainText for lab in labels if "<" in lab.text()),
           "server text and host are shown as plain text, never markup")
     t.close()
-    t = TrustServerDialog(HOST, 22, FINGERPRINTS)
+    t = TrustServerDialog(HOST, 22, FINGERPRINT)
     t.show()
     pump(0.05)
     shown = [lab.text() for lab in t.well.findChildren(QLabel) if lab.isVisible()]
     check(shown == ["ED25519", ED25519], f"one fingerprint shown, the ED25519 one: {shown}")
-    check(t.show_all.isVisible() and t.show_all.text() == "Show all", "'Show all' link offered")
     t.copy_button.click()
     check(app.clipboard().text() == f"ED25519 {ED25519}" and t.copy_button.text() == "Copied",
           "Copy copies the fingerprint shown")
-    height = t.height()
-    t.show_all.click()
-    pump(0.1)
-    shown = [lab.text() for lab in t.well.findChildren(QLabel) if lab.isVisible()]
-    check(shown == ["ED25519", ED25519, "ECDSA", ECDSA, "RSA", RSA],
-          "Show all reveals the others, ED25519 still first")
-    check(t.height() > height, "the dialog grows to fit them")
-    check(t.show_all.text() == "Show less", "the link then offers 'Show less'")
-    t.copy_button.click()
-    check(app.clipboard().text()
-          == f"ED25519 {ED25519}\nECDSA {ECDSA}\nRSA {RSA}", "expanded: Copy copies all")
-    t.show_all.click()
-    pump(0.1)
-    shown = [lab.text() for lab in t.well.findChildren(QLabel) if lab.isVisible()]
-    check(shown == ["ED25519", ED25519] and t.height() == height, "Show less folds them away")
     t.close()
     t = TrustServerDialog(HOST, 22, f"3072 {RSA} {HOST} (RSA)\n256 {ECDSA} {HOST} (ECDSA)")
     shown = [lab.text() for lab in t.well.findChildren(QLabel) if not lab.isHidden()]
-    check(shown == ["RSA", RSA], "no ED25519: the first one is shown")
-    t = TrustServerDialog(HOST, 22, f"256 {ED25519} {HOST} (ED25519)")
-    check(t.show_all.isHidden(), "a single fingerprint: no 'Show all'")
+    check(shown == ["RSA", RSA, "ECDSA", ECDSA], "nothing it is given is hidden")
     t = TrustServerDialog(HOST, 2222, "(fingerprint unavailable)")
     t.show()
-    check(t.show_all.isHidden(), "unreadable fingerprint text is shown as it is")
     QTest.keyClick(t, Qt.Key_Escape)
     check(t.result() == QDialog.Rejected, "Esc declines trust")
 
@@ -642,7 +613,7 @@ def checks() -> None:
 
     # the desktop theme changes while dialogs are open
     open_now = [wizard(found), PasswordPrompt(USER, HOST, True, reason=REASON, error=WRONG),
-                KeyTipDialog(USER, HOST, 22), TrustServerDialog(HOST, 22, FINGERPRINTS)]
+                KeyTipDialog(USER, HOST, 22), TrustServerDialog(HOST, 22, FINGERPRINT)]
     open_now[0].show_details()
     for d in open_now:
         d.show()
@@ -747,6 +718,20 @@ def protocol_checks() -> None:
         check(w.protocol() == want and w.address_field.text() == "box.example.com"
               and w.port_field.text() == port,
               f"pasting {pasted} with {current} chosen -> {w.protocol()} port {w.port_field.text()}")
+
+    for pasted in ("sftp://jane:s3/cret@", "sftp://jane:s3/cret", f"sftp://jane:12/34@{HOST}",
+                   f"sftp://jane:s3@cr/et@{HOST}"):
+        w = wizard(nothing)
+        w.show_details()
+        w.address.setText(pasted)
+        refused = not w.validate()
+        w.address.setText(HOST)
+        w.user.setText("jane")
+        s = Settings()
+        fixed = w.validate()
+        w.apply_to(s)
+        check(refused and fixed and (s.host, s.user, s.port, s.remote_root) == (HOST, "jane", 22, ""),
+              f"a password in a pasted address leaves nothing behind: {(s.port, s.remote_root)}")
 
     w = wizard(nothing)
     w.show_details()

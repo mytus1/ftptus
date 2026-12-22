@@ -12,11 +12,11 @@ import re
 # C0 and C1 control characters, DEL, and the Unicode line/paragraph
 # separators: anything that can end a line or rewrite what a terminal shows.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
-_HOST_LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
+_HOST_LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
 # Letters, digits and . _ - as on any Unix system, plus @ and + for FTP
 # accounts named like "jane@example.com".  Never a leading dash (it would read
 # as an option), and nothing that could end a line or split "user,password".
-_USER = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._@+-]{0,127}$")
+_USER = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._@+-]{0,127}")
 
 
 def has_control_chars(text: str) -> bool:
@@ -87,11 +87,11 @@ def is_valid_host(host: str) -> bool:
         return True
     if "%" in host or ":" in host or "[" in host or "]" in host:
         return False
-    return all(_HOST_LABEL.match(label) for label in host.rstrip(".").split("."))
+    return all(_HOST_LABEL.fullmatch(label) for label in host.rstrip(".").split("."))
 
 
 def is_valid_user(user: str) -> bool:
-    return bool(_USER.match(user or ""))
+    return bool(_USER.fullmatch(user or ""))
 
 
 # FTP's guest sign-in (RFC 1635): one of these user names, no password of the

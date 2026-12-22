@@ -36,6 +36,8 @@ optdepends=(
   'kio-fuse: download into a share opened in Dolphin (an smb:// address)'
 )
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+# Without these, check() would skip the live FTP and FTPS tests.
+checkdepends=('python-pyftpdlib' 'python-pyopenssl')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 

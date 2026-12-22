@@ -72,6 +72,9 @@ asyncssh = _LazyModule("asyncssh")
 # A server can be far away (~265 ms per round trip), so be generous with
 # timeouts and keep the control connection alive.
 CONNECT_TIMEOUT = 30
+# shutdown() gives the connection this long to close politely, then cuts it;
+# the window waits for it.
+SHUTDOWN_WAIT = 0.3
 KEEPALIVE = 30
 
 # ---- caps against hostile servers ------------------------------------------
@@ -849,6 +852,21 @@ async def _close(conn) -> None:
         pass
 
 
+def _trusted_keys(host: str, _addr: str, port: int | None) -> tuple[list, list, list]:
+    """asyncssh's known_hosts, answered by hostkey.trusted_keys: the keys
+    known for this name, never for the address it resolved to."""
+    def load(keys: list[bytes]) -> list:
+        loaded = []
+        for key in keys:
+            try:
+                loaded.append(asyncssh.import_public_key(key))
+            except asyncssh.KeyImportError:
+                pass                    # a type asyncssh doesn't know: it can't be offered
+        return loaded
+    keys, authorities, revoked = hostkey.trusted_keys(host, port)
+    return load(keys), load(authorities), load(revoked)
+
+
 def _shown_path(path: Path) -> str:
     """A local path for a message, with the home folder as ~."""
     text = str(path)
@@ -1004,6 +1022,9 @@ class SftpBackend(QObject):
         self._sftp: asyncssh.SFTPClient | None = None
         self._sftp_task: asyncio.Future | None = None
         self._gen = 0               # bumped by connect/disconnect on the GUI thread
+        self._conn_gen = 0          # the connect that opened _conn
+        self._shut = False
+        self._emit_guard = threading.RLock()
         self._epoch = 0             # bumped on the loop whenever we close the connection
         self._ready = False
         self._auth_mode = ""
@@ -1029,6 +1050,13 @@ class SftpBackend(QObject):
         self._thread.start()
 
     # ---- event loop plumbing ----------------------------------------
+    def _emit(self, signal, *args) -> None:
+        """Every signal goes through here: none is sent once shutdown() has
+        returned (the QObject may be deleted then), whatever still runs."""
+        with self._emit_guard:
+            if not self._shut:
+                signal.emit(*args)
+
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self._loop)
         self._loop.run_forever()
@@ -1056,25 +1084,34 @@ class SftpBackend(QObject):
             return
         self._gen += 1
         self._ready = False
+        with self._emit_guard:
+            self._shut = True
 
         async def _close_all() -> None:
-            await self._teardown()
+            conn = self._conn
+            try:
+                async with asyncio.timeout(SHUTDOWN_WAIT):
+                    await self._teardown()
+            except TimeoutError:        # the server has stopped answering
+                if conn is not None:
+                    conn.abort()
             # A connect, listing or measurement still waiting ends here, so
             # closing the loop doesn't destroy it half-way.
             others = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
             for task in others:
                 task.cancel()
             if others:
-                await asyncio.wait(others, timeout=2)
+                await asyncio.wait(others, timeout=SHUTDOWN_WAIT)
         if self._thread.is_alive():
             # Both calls queue work, so they also hold if the loop thread has
             # not reached run_forever yet.
             try:
-                asyncio.run_coroutine_threadsafe(_close_all(), self._loop).result(timeout=5)
+                asyncio.run_coroutine_threadsafe(_close_all(), self._loop).result(
+                    timeout=3 * SHUTDOWN_WAIT)
             except Exception:  # noqa: BLE001
                 pass
             self._loop.call_soon_threadsafe(self._loop.stop)
-            self._thread.join(timeout=3)
+            self._thread.join(timeout=SHUTDOWN_WAIT)
         if not self._thread.is_alive():
             self._loop.close()          # also closes its self-pipe sockets
 
@@ -1103,6 +1140,7 @@ class SftpBackend(QObject):
         """Runs on the loop thread when any connection closes."""
         if conn is None or conn is not self._conn:
             return                      # a close we asked for, or an old link
+        gen = self._conn_gen
         self._ready = False
         self._sftp = None
         self._conn = None
@@ -1111,7 +1149,8 @@ class SftpBackend(QObject):
         if task is not None and not task.done():
             task.cancel()
         self.invalidate()
-        self.connection_lost.emit(str(exc) if exc else "connection closed")
+        if gen == self._gen:            # else a newer connect or a disconnect answers
+            self._emit(self.connection_lost, str(exc) if exc else "connection closed")
 
     # ---- cache ---------------------------------------------------------
     def _remember(self, listing: Listing) -> None:
@@ -1251,21 +1290,25 @@ class SftpBackend(QObject):
         try:
             port = int(settings.port)
         except (TypeError, ValueError):
-            self.connect_failed.emit("other", f"The port in Settings isn't valid: {settings.port!r}")
+            self._emit(self.connect_failed, "other", f"The port in Settings isn't valid: {settings.port!r}")
             return
         try:
             start = start_folder_setting(settings)
         except ValueError as exc:
-            self.connect_failed.emit("other", str(exc))
+            self._emit(self.connect_failed, "other", str(exc))
             return
-        self.status.emit(f"Connecting to {user}@{host}:{port}…")
+        self._emit(self.status, f"Connecting to {user}@{host}:{port}…")
         t0 = time.monotonic()
 
         known_hosts = Path(hostkey.KNOWN_HOSTS)
         client = _client_class()
+        # ~/.ssh/config applies (HostName, ProxyJump, IdentityFile…), but as
+        # with the transfers' ssh (lftp.SSH_COMMAND: -a -x) it can't lend the
+        # server the ssh-agent or the display.
         options = dict(
             host=host, port=port, username=user,
-            known_hosts=str(known_hosts),
+            known_hosts=_trusted_keys, x509_trusted_certs=None,
+            agent_forwarding=False, x11_forwarding=False,
             connect_timeout=CONNECT_TIMEOUT,
             keepalive_interval=KEEPALIVE,
             client_version=f"{APP_TITLE.replace(' ', '_')}",
@@ -1280,12 +1323,12 @@ class SftpBackend(QObject):
             conn = await asyncssh.connect(**options)
         except Exception as exc:  # noqa: BLE001 - every failure gets an answer
             if gen == self._gen:
-                self.connect_failed.emit(*_connect_error(exc, host, known_hosts, port))
+                self._emit(self.connect_failed, *_connect_error(exc, host, known_hosts, port))
             return
         if gen != self._gen:
             await _close(conn)          # a newer connect or a disconnect came in
             return
-        self._conn = conn
+        self._conn, self._conn_gen = conn, gen
         log.debug("signed in (%s) after %.2f s", mode, time.monotonic() - t0)
         try:
             await self._sign_in_done(conn, mode, start, gen, t0)
@@ -1293,7 +1336,7 @@ class SftpBackend(QObject):
             log.exception("connecting failed")
             if gen == self._gen:
                 await self._teardown()
-                self.connect_failed.emit("other", f"{type(exc).__name__}: {exc}")
+                self._emit(self.connect_failed, "other", f"{type(exc).__name__}: {exc}")
             else:
                 await self._abandon(conn)
 
@@ -1343,7 +1386,7 @@ class SftpBackend(QObject):
             self._ready = False         # the newer request closes this connection
             return
         log.debug("connected after %.2f s; start folder %r", time.monotonic() - t0, root)
-        self.connected.emit(self._auth_mode)
+        self._emit(self.connected, self._auth_mode)
         if self._sftp is None:
             await self._finish_sftp(gen)
             log.debug("SFTP ready after %.2f s", time.monotonic() - t0)
@@ -1359,7 +1402,7 @@ class SftpBackend(QObject):
     async def _fail_connect(self, gen: int, message: str) -> None:
         if gen == self._gen:
             await self._teardown()
-            self.connect_failed.emit("other", message)
+            self._emit(self.connect_failed, "other", message)
 
     async def _home_folder(self, sftp, gen: int) -> str | None:
         """The home folder's absolute path over SFTP; reports failures itself."""
@@ -1419,7 +1462,7 @@ class SftpBackend(QObject):
         except Exception as exc:  # noqa: BLE001
             if gen == self._gen and task is self._sftp_task:
                 await self._teardown()
-                self.connect_failed.emit("other", f"SFTP subsystem failed: {exc}")
+                self._emit(self.connect_failed, "other", f"SFTP subsystem failed: {exc}")
             return None
         if gen != self._gen or task is not self._sftp_task:
             return None
@@ -1453,7 +1496,7 @@ class SftpBackend(QObject):
         self._auth_mode = ""
         self._root_path = ""
         self.invalidate()
-        self.disconnected.emit()
+        self._emit(self.disconnected)
 
     # ---- listings ----------------------------------------------------
     async def _list_dir(self, path: str, refresh: bool) -> None:
@@ -1462,13 +1505,13 @@ class SftpBackend(QObject):
             if not refresh:
                 hit = self.cached(key)
                 if hit is not None:
-                    self.listing_ready.emit(hit)
+                    self._emit(self.listing_ready, hit)
                     return
             if not self._ready:
-                self.listing_failed.emit(path, "Not connected.")
+                self._emit(self.listing_failed, path, "Not connected.")
                 return
             if not is_safe_remote_path(key):
-                self.listing_failed.emit(path, f"ValueError: this app can't open {key!r}")
+                self._emit(self.listing_failed, path, f"ValueError: this app can't open {key!r}")
                 return
             # A folder already being listed isn't listed twice at once.
             job = self._listings.get(key)
@@ -1483,9 +1526,9 @@ class SftpBackend(QObject):
         if result is None:
             return                      # a connect or disconnect came in: it answers
         if isinstance(result, Listing):
-            self.listing_ready.emit(result)
+            self._emit(self.listing_ready, result)
         else:
-            self.listing_failed.emit(path, result)
+            self._emit(self.listing_failed, path, result)
 
     def _listing_finished(self, key: str, job: asyncio.Future) -> None:
         if self._listings.get(key) is job:
@@ -1530,7 +1573,7 @@ class SftpBackend(QObject):
         arrive together are measured together: by one command when the
         server allows it, else by SFTP walks sharing SIZE_POOL listings."""
         if not self._ready:
-            self.size_failed.emit(path, "Not connected.")
+            self._emit(self.size_failed, path, "Not connected.")
             return
         if path in self._sizing:
             return          # already queued or running; its size_ready answers this too
@@ -1617,16 +1660,16 @@ class SftpBackend(QObject):
 
     def _answer_size(self, path: str, result) -> None:
         if isinstance(result, int) and not isinstance(result, bool):
-            self.size_ready.emit(path, result)
+            self._emit(self.size_ready, path, result)
         elif isinstance(result, str):
-            self.size_failed.emit(path, result)
+            self._emit(self.size_failed, path, result)
         elif isinstance(result, SizeLimitError):
             log.warning("could not measure %r: %s", path, result)
-            self.size_failed.emit(path, str(result))
+            self._emit(self.size_failed, path, str(result))
         else:
             if not isinstance(result, (asyncssh.Error, OSError)):
                 log.error("measuring %r failed", path, exc_info=result)
-            self.size_failed.emit(path, f"{type(result).__name__}: {result}")
+            self._emit(self.size_failed, path, f"{type(result).__name__}: {result}")
 
     # ---- changing things on the server ------------------------------------------
     async def _file_op(self, op: str, paths: list, work) -> None:
@@ -1642,7 +1685,7 @@ class SftpBackend(QObject):
             message = f"Something went wrong: {type(exc).__name__}: {exc}"
         if message:
             log.info("%s %r: %s", op, paths, message)
-        self.file_op_done.emit(op, list(paths), message or "")
+        self._emit(self.file_op_done, op, list(paths), message or "")
 
     async def _op_sftp(self):
         try:

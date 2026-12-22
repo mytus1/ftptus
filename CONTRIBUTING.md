@@ -18,7 +18,8 @@ git config --local user.email 21057392+mytus1@users.noreply.github.com
 ```
 
 The installer leaves unrelated hooks alone. Check its output. The hooks
-scan staged changes, commit messages and outgoing commits. Restore the
+scan staged changes, commit messages and outgoing commits, including every
+file name those commits add, change or remove. Restore the
 private word list locally in `.privacy-words` (one entry per line, ignored
 by Git). Without it the scanner checks only email addresses. Keep the list
 off GitHub. Use fictional servers, accounts and files everywhere, including
@@ -39,11 +40,12 @@ sudo pacman -S --needed base-devel git pacman-contrib python-build python-instal
 ```
 
 **Apple Silicon** needs Xcode Command Line Tools and Homebrew for the
-commands below. Activate the virtual environment again in each new shell.
+commands below. The Mac package needs Python 3.14, the version it bundles.
+Activate the virtual environment again in each new shell.
 
 ```bash
-brew install lftp python@3.13
-python3.13 -m venv .venv
+brew install lftp python@3.14
+python3.14 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install PySide6 asyncssh cryptography keyring psutil pyftpdlib pyopenssl
 ```
@@ -95,9 +97,10 @@ labels. Before committing review `git diff --cached --check` and
 ## Building and checking packages
 
 Use a clean checkout of the exact commit to test. Both builders can
-overwrite a previous output with the same version. The Arch script archives
-`HEAD` but reads the version and PKGBUILD from disk. The Mac builder copies
-the working tree. Keep older installers separately.
+overwrite a previous output with the same version. Both package the app
+files of `HEAD` and warn about uncommitted changes. The build scripts, the
+PKGBUILD, the Mac pins and the Arch version still come from disk. Keep older
+installers separately.
 
 ```bash
 git rev-parse HEAD
@@ -106,9 +109,9 @@ python3 packaging/macos/build.py   # see macOS notes for host tools
 ```
 
 Run `python3 tests/check_package.py PATH_TO_PACKAGE` once per trusted
-local artifact from that checkout. It compares packaged Python sources
-and smoke-tests the unpacked app on its native desktop without installing
-it. On Linux the Mac zip receives archive checks only. See the
+local artifact from that checkout. It fails if an app file is missing,
+different from `HEAD` or not expected, then smoke-tests the unpacked app on
+its native desktop without installing it. On Linux the Mac zip receives archive checks only. See the
 [Mac build and native checks](docs/macos-port.md) for signing, output
 paths and manual tests. Review namcap output on Arch. The PKGBUILD
 explains the runtime dependencies that can generate warnings.
@@ -128,9 +131,11 @@ Set the displayed version in `ftptus/__init__.py` only. About,
 | Mac zip | `FTPtus-1.2.0-rc.1-macOS-arm64.zip` |
 | AppStream release | `1.2.0~rc1`, `type="development"` |
 
-Only `a`, `b` and `rc` suffixes in the form `-rc.N` are accepted. Both
-builders refuse anything else. `tests/unit/test_release_version.py` checks
-that both builders and the wheel agree. Keep `epoch=1` for upgrades from
+Only plain numbers (`1.2.0`), optionally followed by an `a`, `b` or `rc`
+suffix in the form `-rc.N`, are accepted, with no leading zeros. Both
+builders refuse anything else before doing any work.
+`tests/unit/test_release_version.py` runs the same versions through both and
+checks that they agree with the wheel. Keep `epoch=1` for upgrades from
 early builds. Before building a candidate:
 
 1. Update the [changelog](CHANGELOG.md) and the

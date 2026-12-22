@@ -68,6 +68,23 @@ def plain_tooltip(text: str) -> str:
     return '<p style="white-space:pre-wrap">' + html.escape(text) + "</p>"
 
 
+# Dialogs and menus on their way out (let_go): id -> the Python object.
+_LEAVING: dict[int, QObject] = {}
+
+
+def let_go(widget: QObject) -> None:
+    """Have Qt delete a dialog or menu that is done with, as deleteLater(),
+    and keep its Python object until it has.
+
+    Most of them sit in reference cycles (a lambda that names the dialog).
+    Dropped as they are, Python's garbage collector destroys their widgets on
+    whichever thread it happens to run, often the connection's: a crash."""
+    key = id(widget)
+    _LEAVING[key] = widget
+    widget.destroyed.connect(lambda *_: _LEAVING.pop(key, None))
+    widget.deleteLater()
+
+
 class ElidedLabel(QLabel):
     """A label that shortens itself with '…' to fit, showing all on hover.
 

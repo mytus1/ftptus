@@ -94,7 +94,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStackedWidget, QStyledItemDelegate, QToolTip, QTreeView, QVBoxLayout, QWidget,
 )
 
-from .. import APP_TITLE, places
+from .. import APP_TITLE, fsinfo, places
 from ..humanize import friendly_eta, friendly_size, friendly_speed
 from ..jobs import (
     Job, JobManager, Phase, is_scheduled_reason, job_files, moved_before, moved_order,
@@ -107,7 +107,9 @@ from .schedule_dialog import ScheduleDialog, in_words
 from .theme import (
     RADIUS_SM, Colors, L, M, S, XS, colors, contrast, font, list_row_height, mix, set_role,
 )
-from .widgets import OWN_HIGHLIGHT, Card, ElidedLabel, IconButton, icon, label, plain_tooltip
+from .widgets import (
+    OWN_HIGHLIGHT, Card, ElidedLabel, IconButton, icon, label, let_go, plain_tooltip,
+)
 
 WAITING = (Phase.QUEUED, Phase.SIZING)
 PAUSED_LOOK = (Phase.PAUSED, Phase.CANCELLED)       # "Stopped" is shown as Paused
@@ -550,11 +552,14 @@ def place_icon(place: places.Place) -> QIcon:
 
 def open_in_file_manager(path: str) -> bool:
     """Show a folder in the desktop's file manager.  A file URL, never a
-    command line, so no name can be read as an option."""
+    command line, so no name can be read as an option.  False when it can't
+    be: also on a drive that isn't answering, which Qt would wait for."""
+    if fsinfo.not_answering(path) is not None:
+        return False
     return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
 
 
-def folder_for(job: Job, exists=os.path.isdir) -> str:
+def folder_for(job: Job, exists=fsinfo.is_folder) -> str:
     """The folder 'Open folder' shows: where a download was saved, else where
     it will go.  (Uploads aren't opened this way: "Show on the server".)"""
     parent = str(job.final_payload.parent)
@@ -3138,7 +3143,7 @@ class DownloadsPanel(QWidget):
         # Replaceable, so tests and previews never launch a real file manager
         # or look at real folders.
         self.opener = open_in_file_manager
-        self.folder_exists = os.path.isdir
+        self.folder_exists = fsinfo.is_folder
         self.setAccessibleName("Transfers")
 
         # header
@@ -3926,7 +3931,7 @@ class DownloadsPanel(QWidget):
                                 what=noun(waiting) if waiting else "transfer",
                                 clock=self._manager.now)
         when = dialog.chosen() if dialog.exec() == QDialog.Accepted else None
-        dialog.deleteLater()
+        let_go(dialog)
         return when
 
     def _choose_time(self) -> None:
@@ -4061,12 +4066,12 @@ class DownloadsPanel(QWidget):
         menu = self.menu_for(self.selected_ids())
         if menu is not None:
             menu.exec(pos)
-            menu.deleteLater()
+            let_go(menu)
 
     def _show_columns_menu(self, pos: QPoint) -> None:
         menu = self.columns_menu()
         menu.exec(self.view.header().mapToGlobal(pos))
-        menu.deleteLater()
+        let_go(menu)
 
     def _hint(self, job_id: str, text: str) -> None:
         idx = self.view.index_of(job_id)

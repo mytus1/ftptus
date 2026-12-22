@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QWidget
 
+from .. import fsinfo
 from ..humanize import friendly_date, friendly_size
 from ..validation import has_control_chars, has_direction_override
 from .onboarding import _FriendlyDialog, _paragraph
@@ -58,6 +59,8 @@ def copy_of(thing) -> Copy | None:
         return thing
     if isinstance(thing, (str, os.PathLike)):
         try:
+            if fsinfo.not_answering(thing) is not None:
+                return None               # its drive would keep the window waiting
             st = os.lstat(thing)
         except (OSError, ValueError):
             return None

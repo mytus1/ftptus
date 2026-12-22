@@ -5,15 +5,15 @@ PyInstaller only builds for the system it runs on, so the bundle is put
 together by hand from parts made for macOS:
 
   Python      python-build-standalone's CPython for aarch64-apple-darwin
-              (checked against the release's SHA256SUMS)
-  packages    macOS arm64 wheels from PyPI (pip download checks each
-              against the hash PyPI publishes), unpacked into its
-              site-packages; PySide6 thinned from universal2 to arm64
-  the app     this checkout's ftptus/ package, the Breeze icons included
-  lftp        Homebrew's lftp bottle and its libraries (checked against
-              the sha256 in Homebrew's formula data), with their library
+  packages    macOS arm64 wheels from PyPI, unpacked into its site-packages;
+              PySide6 thinned from universal2 to arm64
+  the app     the ftptus/ package of the current git commit (HEAD), the
+              Breeze icons included
+  lftp        Homebrew's lftp bottle and its libraries, with their library
               paths rewritten to point inside the bundle
 
+packaging/macos/pins.json lists every download with its sha256.  Each build
+checks all of them, cached files included, and bundles nothing else.
 Downloads are kept in packaging/macos/cache/ (git-ignored) and reused.  The
 result is packaging/macos/dist/FTPtus-<version>-macOS-arm64.zip.
 
@@ -23,8 +23,14 @@ On a Mac the build uses Apple's own tools, signs the whole bundle ad hoc
 
     python3 packaging/macos/build.py            # build (downloads what's missing)
     python3 packaging/macos/build.py --offline  # only what is in the cache
+    python3 packaging/macos/build.py --update-pins  # rewrite pins.json, then stop
 
-Needs, on Linux: python-pip, llvm (llvm-lipo, llvm-install-name-tool,
+To change a version: edit PY_RELEASE, PY_VERSION or WHEELS below, run
+--update-pins (it also takes Homebrew's current lftp), then review and commit
+the difference in pins.json.
+
+Needs Python 3.14, the bundle's own version, to make its bytecode, and git.
+On Linux also: python-pip, llvm (llvm-lipo, llvm-install-name-tool,
 llvm-otool), PySide6 (to draw the icon).  On a Mac: pip and PySide6 in the
 Python that runs this, and Apple's command line tools (otool, lipo,
 install_name_tool, codesign, ditto).  Nothing is installed by this script.
@@ -33,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -41,6 +48,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -50,9 +58,10 @@ REPO = HERE.parents[1]
 CACHE = HERE / "cache"
 DIST = HERE / "dist"
 BUILD = HERE / "build"
+PINS = HERE / "pins.json"
 
 sys.path.insert(0, str(REPO))
-from ftptus import APP_TITLE, __version__  # noqa: E402
+from ftptus import APP_TITLE  # noqa: E402
 
 # ---- what goes in -------------------------------------------------------------
 PY_RELEASE = "20261124"
@@ -62,6 +71,7 @@ PY_ASSET = f"cpython-{PY_VERSION}+{PY_RELEASE}-aarch64-apple-darwin-install_only
 PY_BASE = f"https://github.com/astral-sh/python-build-standalone/releases/download/{PY_RELEASE}"
 
 # The app's packages and the macOS-only ones (docs/macos-port.md, "Approach").
+# pins.json adds the packages these need.
 WHEELS = [
     "PySide6-Essentials==6.12.0", "shiboken6==6.12.0",
     "asyncssh==2.24.2", "cryptography==50.0.2",
@@ -121,98 +131,199 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _checked(path: Path, expected: str) -> Path:
+def _pinned(path: Path, expected: str, offline: bool, fetch) -> Path:
+    """The cached file, downloaded by fetch(path) when it is missing or isn't
+    the pinned one.  Nothing that fails the check is ever used."""
+    cached = path.is_file()
+    if cached and _sha256(path) == expected:
+        return path
+    if offline:
+        sys.exit(f"{path.name} in the cache doesn't match packaging/macos/pins.json" if cached
+                 else f"{path.name} is not in the cache (run without --offline)")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log(f"downloading {path.name}")
+    fetch(path)
     got = _sha256(path)
     if got != expected:
         path.unlink()
-        sys.exit(f"{path.name}: sha256 {got} doesn't match the published {expected}; deleted")
+        sys.exit(f"{path.name}: sha256 {got} doesn't match the pinned {expected}; deleted")
     return path
 
 
-def get_python(offline: bool) -> Path:
-    dest = CACHE / PY_ASSET
-    sums = CACHE / f"SHA256SUMS-{PY_RELEASE}"
-    if not offline:
-        if not sums.exists():
-            log(f"downloading {sums.name}")
-            _fetch(f"{PY_BASE}/SHA256SUMS", sums)
-        if not dest.exists():
-            log(f"downloading {PY_ASSET}")
-            _fetch(f"{PY_BASE}/{PY_ASSET}", dest)
-    if not dest.exists() or not sums.exists():
-        sys.exit(f"{PY_ASSET} is not in the cache (run without --offline)")
-    table = dict(reversed(line.split(None, 1)) for line in sums.read_text().splitlines() if line)
-    expected = table.get(PY_ASSET)
-    if not expected:
-        sys.exit(f"{PY_ASSET} is not listed in SHA256SUMS")
-    return _checked(dest, expected.strip())
+def _project(name: str) -> str:
+    """A package's name as PyPI compares them (PEP 503)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def get_wheels(offline: bool) -> Path:
-    dest = CACHE / "wheels"
-    dest.mkdir(parents=True, exist_ok=True)
+def load_pins() -> dict:
+    """pins.json, refused when it is for other versions than those above."""
+    pins = json.loads(PINS.read_text(encoding="utf-8"))
+    have = {f"{_project(name)}=={pin['version']}" for name, pin in pins["wheels"].items()}
+    want = {f"{_project(name)}=={version}" for name, version in (w.split("==") for w in WHEELS)}
+    if pins["python"]["file"] != PY_ASSET or not want <= have:
+        sys.exit("pins.json doesn't match the versions in build.py; "
+                 "run build.py --update-pins and review the difference")
+    return pins
+
+
+def get_python(pins: dict, offline: bool) -> Path:
+    return _pinned(CACHE / PY_ASSET, pins["python"]["sha256"], offline,
+                   lambda dest: _fetch(f"{PY_BASE}/{PY_ASSET}", dest))
+
+
+def _pip_download(dest: Path, *what: str) -> None:
     cmd = [sys.executable, "-m", "pip", "download", "--quiet", "--disable-pip-version-check",
            "--only-binary=:all:", "--implementation", "cp",
-           "--python-version", PY_SHORT, "-d", str(dest), *WHEELS]
+           "--python-version", PY_SHORT, "-d", str(dest), *what]
     for plat in PLATFORMS:
         cmd += ["--platform", plat]
-    if offline:
-        cmd += ["--no-index", "--find-links", str(dest)]
-    log("fetching wheels" + (" (offline)" if offline else ""))
     subprocess.run(cmd, check=True)
-    return dest
 
 
-def _formula(name: str, offline: bool) -> dict:
-    path = CACHE / "formulae" / f"{name}.json"
-    if not path.exists():
-        if offline:
-            sys.exit(f"Homebrew data for {name} is not in the cache")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _fetch(f"{BREW_API}/{name}.json", path)
-    return json.loads(path.read_text())
+def get_wheels(pins: dict, offline: bool) -> list[Path]:
+    """Exactly the pinned wheels; others left in the cache are ignored."""
+    def fetch(name: str, pin: dict):
+        def run(dest: Path) -> None:
+            with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+                wanted = Path(tmp) / "requirements.txt"
+                wanted.write_text(f"{name}=={pin['version']} --hash=sha256:{pin['sha256']}\n")
+                _pip_download(Path(tmp), "--no-deps", "--require-hashes", "-r", str(wanted))
+                (Path(tmp) / pin["file"]).replace(dest)
+        return run
+
+    return [_pinned(CACHE / "wheels" / pin["file"], pin["sha256"], offline, fetch(name, pin))
+            for name, pin in sorted(pins["wheels"].items())]
 
 
-def get_bottles(offline: bool) -> dict[str, tuple[dict, Path]]:
-    """{formula: (formula data, bottle file)} for lftp and every dependency."""
-    out: dict[str, tuple[dict, Path]] = {}
+def _fetch_bottle(url: str, dest: Path) -> None:
+    # ghcr.io serves Homebrew's public bottles to an anonymous token.
+    _fetch(url, dest, {"Authorization": "Bearer QQ=="})
+
+
+def get_bottles(pins: dict, offline: bool) -> dict[str, tuple[dict, Path]]:
+    """{formula: (its pin, bottle file)} for lftp and every dependency."""
+    return {name: (pin, _pinned(
+                CACHE / "bottles" / f"{name}-{pin['version']}.{BOTTLE_TAG}.tar.gz",
+                pin["sha256"], offline, lambda dest, url=pin["url"]: _fetch_bottle(url, dest)))
+            for name, pin in pins["bottles"].items()}
+
+
+# ---- pins.json -----------------------------------------------------------------
+def make_pins(sums: str, wheels: list[Path], formula) -> dict:
+    """The pins for the release's SHA256SUMS text, the wheels pip chose and
+    Homebrew's data: formula(name) for lftp and everything it needs."""
+    table = {name.strip(): digest for digest, name in
+             (line.split(None, 1) for line in sums.splitlines() if line.strip())}
+    if PY_ASSET not in table:
+        sys.exit(f"{PY_ASSET} is not listed in SHA256SUMS")
+    packages = {}
+    for wheel in sorted(wheels):
+        name, version = wheel.name.split("-")[:2]
+        if _project(name) in SKIP_WHEELS:
+            continue
+        if _project(name) in packages:
+            sys.exit(f"two wheels for {name}")
+        packages[_project(name)] = {"version": version, "file": wheel.name,
+                                    "sha256": _sha256(wheel)}
+    bottles: dict[str, dict] = {}
     todo = [BOTTLE_ROOT]
     while todo:
         name = todo.pop()
-        if name in out:
+        if name in bottles:
             continue
-        data = _formula(name, offline)
+        data = formula(name)
         files = data["bottle"]["stable"]["files"]
         entry = files.get(BOTTLE_TAG) or files.get("all")
         if entry is None:
             sys.exit(f"{name} has no {BOTTLE_TAG} bottle (has: {', '.join(files)})")
-        dest = CACHE / "bottles" / f"{name}-{data['versions']['stable']}.{BOTTLE_TAG}.tar.gz"
-        if not dest.exists():
-            if offline:
-                sys.exit(f"the {name} bottle is not in the cache")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            log(f"downloading the {name} bottle")
-            # ghcr.io serves Homebrew's public bottles to an anonymous token.
-            _fetch(entry["url"], dest, {"Authorization": "Bearer QQ=="})
-        out[name] = (data, _checked(dest, entry["sha256"]))
+        bottles[name] = {"version": data["versions"]["stable"], "sha256": entry["sha256"],
+                         "url": entry["url"], "license": data.get("license"),
+                         "source": data["urls"]["stable"]["url"]}
         todo.extend(data.get("dependencies", []))
-    return out
+    return {"python": {"file": PY_ASSET, "sha256": table[PY_ASSET]},
+            "wheels": packages, "bottles": dict(sorted(bottles.items()))}
+
+
+def update_pins() -> int:
+    """Pin what the publishers offer now.  Their word is all this has, so the
+    difference is for a person to review before it is committed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        sums = _fetch(f"{PY_BASE}/SHA256SUMS", work / "SHA256SUMS").read_text()
+        _pip_download(work, *WHEELS)
+
+        def formula(name: str) -> dict:
+            return json.loads(_fetch(f"{BREW_API}/{name}.json", work / "formula.json").read_text())
+        pins = make_pins(sums, list(work.glob("*.whl")), formula)
+    PINS.write_text(json.dumps(pins, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    log("pins.json updated; review it with git diff before committing")
+    return 0
+
+
+# ---- the commit to build -------------------------------------------------------
+def _git(*args: str) -> bytes:
+    done = subprocess.run([need("git", "git"), "-C", str(REPO), *args], capture_output=True)
+    if done.returncode:
+        sys.exit("git " + args[0] + " failed: " + done.stderr.decode(errors="replace").strip())
+    return done.stdout
+
+
+def committed_version() -> str:
+    found = re.findall(r'^__version__ = "(.*)"', _git("show", "HEAD:ftptus/__init__.py").decode(),
+                       re.MULTILINE)
+    if len(found) != 1:
+        sys.exit("couldn't read __version__ from the commit")
+    return found[0]
+
+
+def export_source() -> Path:
+    """The commit's app files, unpacked in the build folder: nothing
+    uncommitted, ignored or untracked can reach the bundle."""
+    if _git("status", "--porcelain"):
+        print("warning: uncommitted changes are NOT in the bundle (it builds from HEAD).",
+              file=sys.stderr)
+    source = BUILD / "source"
+    shutil.rmtree(source, ignore_errors=True)
+    source.mkdir(parents=True)
+    archive = io.BytesIO(_git("archive", "HEAD", "ftptus", "data", "LICENSE"))
+    with tarfile.open(fileobj=archive) as tar:
+        tar.extractall(source, filter="data")
+    return source
+
+
+def check_host_python() -> None:
+    """The bundle's bytecode has to come from the same Python version, and the
+    app can't write any inside its own bundle."""
+    if sys.version_info[:2] != tuple(int(x) for x in PY_SHORT.split(".")):
+        sys.exit(f"This is Python {sys.version_info[0]}.{sys.version_info[1]}, but the app's "
+                 f"bytecode needs Python {PY_SHORT}. Run build.py with python{PY_SHORT}.")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--offline", action="store_true", help="use only the cache")
     parser.add_argument("--fetch-only", action="store_true", help="download, then stop")
+    parser.add_argument("--update-pins", action="store_true",
+                        help="rewrite pins.json for the versions in this script, then stop")
     args = parser.parse_args()
-    CACHE.mkdir(parents=True, exist_ok=True)
-    python = get_python(args.offline)
-    wheels = get_wheels(args.offline)
-    bottles = get_bottles(args.offline)
+    if args.update_pins:
+        return update_pins()
+    version = committed_version()
+    try:
+        bundle_version(version)
+    except ValueError as exc:
+        sys.exit(f"error: {exc}")
+    if not args.fetch_only:
+        check_host_python()
+    pins = load_pins()
+    python = get_python(pins, args.offline)
+    wheels = get_wheels(pins, args.offline)
+    bottles = get_bottles(pins, args.offline)
     if args.fetch_only:
-        log(f"fetched: {python.name}, {len(list(wheels.glob('*.whl')))} wheels, "
+        log(f"fetched: {python.name}, {len(wheels)} wheels, "
             f"bottles {', '.join(sorted(bottles))}")
         return 0
-    return build(python, wheels, bottles)
+    return build(version, python, wheels, bottles)
 
 
 # ---- Mach-O helpers --------------------------------------------------------------
@@ -294,6 +405,7 @@ QT_PLUGINS = ("platforms", "styles", "imageformats", "iconengines", "tls",
 # Plugins and helpers for parts of Qt the app doesn't use (PDF, QML).
 QT_DROP_FILES = ("Qt/plugins/imageformats/libqpdf.dylib", "libpyside6qml.*")
 # keyring's Linux-only helpers (pip resolves dependencies for this computer).
+# --update-pins leaves them out.
 SKIP_WHEELS = ("jeepney", "secretstorage")
 
 
@@ -327,10 +439,8 @@ def unpack_python(tarball: Path, contents: Path) -> Path:
     return lib / "site-packages"
 
 
-def unpack_wheels(wheels: Path, site: Path) -> None:
-    for wheel in sorted(wheels.glob("*.whl")):
-        if wheel.name.split("-")[0].lower() in SKIP_WHEELS:
-            continue
+def unpack_wheels(wheels: list[Path], site: Path) -> None:
+    for wheel in wheels:
         with zipfile.ZipFile(wheel) as zf:
             for info in zf.infolist():
                 name = info.filename
@@ -413,10 +523,8 @@ def thin(root: Path) -> int:
     return count
 
 
-def copy_app(site: Path) -> None:
-    src = REPO / "ftptus"
-    shutil.copytree(src, site / "ftptus",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+def copy_app(source: Path, site: Path) -> None:
+    shutil.copytree(source / "ftptus", site / "ftptus")
 
 
 def _rename_lib(args: list[str], path: Path) -> None:
@@ -439,7 +547,7 @@ def bundle_lftp(bottles: dict, contents: Path) -> None:
     shutil.rmtree(unpacked, ignore_errors=True)
     unpacked.mkdir(parents=True)
     libs: dict[str, Path] = {}           # leaf name -> file in a bottle
-    for name, (data, tarball) in bottles.items():
+    for _name, (_pin, tarball) in bottles.items():
         with tarfile.open(tarball) as tar:
             tar.extractall(unpacked, filter="tar")
     for dylib in unpacked.glob("*/*/lib/*.dylib"):
@@ -488,14 +596,13 @@ def bundle_lftp(bottles: dict, contents: Path) -> None:
     # Licences (lftp is GPL-3.0-or-later) and where the sources are.
     lic = home / "licenses"
     sources = []
-    for name, (data, _tarball) in sorted(bottles.items()):
+    for name, (pin, _tarball) in sorted(bottles.items()):
         keg = next(unpacked.glob(f"{name}/*"))
         for f in keg.iterdir():
             if f.is_file() and f.name.upper().startswith(("COPYING", "LICENSE", "LICENCE", "NOTICE")):
                 (lic / name).mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(f, lic / name / f.name)
-        url = (data.get("urls", {}).get("stable", {}) or {}).get("url", "")
-        sources.append(f"{name} {data['versions']['stable']} ({data.get('license')}): {url}")
+        sources.append(f"{name} {pin['version']} ({pin['license']}): {pin['source']}")
     (lic / "SOURCES").write_text(
         "Built by Homebrew (https://brew.sh); each program's source code:\n"
         + "\n".join(sources) + "\n")
@@ -514,7 +621,10 @@ def bundle_version(version: str) -> str:
     misread the number, and dropping the candidate part would make it look
     like the stable release. Apple's all-number form only matters on the
     App Store. About, --version and the zip keep the displayed version."""
-    match = re.fullmatch(r"(\d+(?:\.\d+)*)(?:-(a|b|rc)\.?(\d+))?", version)
+    # The same pattern as packaging/arch/build.sh: numbers without leading
+    # zeros, which the wheel would drop.
+    n = "(?:0|[1-9][0-9]*)"
+    match = re.fullmatch(rf"({n}(?:\.{n})*)(?:-(a|b|rc)\.({n}))?", version)
     if not match:
         raise ValueError(f"can't make a bundle version from {version!r}")
     number, stage, count = match.groups()
@@ -562,7 +672,7 @@ exec "$contents/MacOS/{title}-python" -s -P -m ftptus "$@"
 """
 
 
-def make_icns(dest: Path) -> None:
+def make_icns(source: Path, dest: Path) -> None:
     """The app icon, drawn from the SVG at each size macOS asks for, as PNGs
     in an .icns container."""
     import struct
@@ -572,7 +682,7 @@ def make_icns(dest: Path) -> None:
     from PySide6.QtSvg import QSvgRenderer
 
     _app = QGuiApplication.instance() or QGuiApplication([])
-    svg = QSvgRenderer(str(REPO / "data" / "icons" / "hicolor" / "scalable" / "apps" / "ftptus.svg"))
+    svg = QSvgRenderer(str(source / "data" / "icons" / "hicolor" / "scalable" / "apps" / "ftptus.svg"))
     entries = (("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic07", 128), ("ic08", 256),
                ("ic09", 512), ("ic10", 1024), ("ic11", 32), ("ic12", 64), ("ic13", 256),
                ("ic14", 512))
@@ -596,9 +706,7 @@ def make_icns(dest: Path) -> None:
 def precompile(site: Path, stdlib: Path) -> None:
     """Bytecode made here (the same Python version), since the app can't
     write it inside its own bundle."""
-    if sys.version_info[:2] != tuple(int(x) for x in PY_SHORT.split(".")):
-        log(f"skipping precompile: this is Python {sys.version_info[0]}.{sys.version_info[1]}")
-        return
+    check_host_python()
     import compileall
     if not compileall.compile_dir(
         str(stdlib), quiet=1, workers=4, stripdir=str(stdlib),
@@ -683,7 +791,7 @@ def sign_bundle(app: Path) -> None:
     log("bundle signed ad hoc; codesign --verify --deep --strict passes")
 
 
-def build(python: Path, wheels: Path, bottles: dict) -> int:
+def build(version: str, python: Path, wheels: list[Path], bottles: dict) -> int:
     global OTOOL, LIPO, NAME_TOOL, CODESIGN
     if ON_MAC:
         OTOOL = need("otool", "")
@@ -694,6 +802,7 @@ def build(python: Path, wheels: Path, bottles: dict) -> int:
         OTOOL = need("llvm-otool", "llvm")
         LIPO = need("llvm-lipo", "llvm")
         NAME_TOOL = need("llvm-install-name-tool", "llvm")
+    source = export_source()
     app = BUILD / f"{APP_TITLE}.app"
     shutil.rmtree(app, ignore_errors=True)
     contents = app / "Contents"
@@ -703,24 +812,24 @@ def build(python: Path, wheels: Path, bottles: dict) -> int:
     unpack_wheels(wheels, site)
     trim_qt(site)
     log(f"thinned {thin(site)} universal files to arm64")
-    copy_app(site)
+    copy_app(source, site)
     log("lftp")
     bundle_lftp(bottles, contents)
     log("Info.plist, start-up script, icon")
     (contents / "Info.plist").write_text(INFO_PLIST.format(
-        title=APP_TITLE, identifier=IDENTIFIER, bundle_version=bundle_version(__version__),
+        title=APP_TITLE, identifier=IDENTIFIER, bundle_version=bundle_version(version),
         minimum=MACOS_TARGET))
     (contents / "PkgInfo").write_text("APPL????")
     launcher = contents / "MacOS" / APP_TITLE
     launcher.write_text(LAUNCHER.format(title=APP_TITLE))
     os.chmod(launcher, 0o755)
-    make_icns(contents / "Resources" / f"{APP_TITLE}.icns")
-    shutil.copyfile(REPO / "LICENSE", contents / "Resources" / "LICENSE")
+    make_icns(source, contents / "Resources" / f"{APP_TITLE}.icns")
+    shutil.copyfile(source / "LICENSE", contents / "Resources" / "LICENSE")
     log("bytecode")
     precompile(site, site.parent)
     verify(app)
     sign_bundle(app)
-    out = DIST / f"{APP_TITLE}-{__version__}-macOS-arm64.zip"
+    out = DIST / f"{APP_TITLE}-{version}-macOS-arm64.zip"
     log("zip")
     if ON_MAC:
         # ditto keeps what zipfile can't: the start-up script's signature

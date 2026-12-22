@@ -211,12 +211,25 @@ def _drive_words(mount: str) -> str:
     return "your system drive" if name == "This computer" else name
 
 
+def _not_answering(path: str | None) -> tuple[str, str] | None:
+    """What to say when the drive or share `path` is on isn't answering."""
+    from .places import not_answering
+    silent = not_answering(path) if path else ""
+    if not silent:
+        return None
+    return (f"{silent} isn't answering",
+            "Check that it is connected, then press Try again. It carries on where it stopped.")
+
+
 def friendly_error(raw: str | None, destination: str | None = None) -> tuple[str, str]:
     """(headline, advice) for a failed download.  Advice names something the
     person can do from the download's card (Try again) or in Settings."""
     from .places import missing_drive
     text = (raw or "").strip()
     low = text.lower()
+    silent = _not_answering(destination)
+    if silent is not None:
+        return silent
     drive = missing_drive(destination) if destination else ""
     if drive:
         return (f"{drive} isn't plugged in",
@@ -406,6 +419,9 @@ def friendly_upload_error(raw: str | None, local_source: str | None = None) -> t
     from .places import missing_drive
     text = (raw or "").strip()
     low = text.lower()
+    silent = _not_answering(local_source)
+    if silent is not None:
+        return silent
     drive = missing_drive(local_source) if local_source else ""
     if drive:
         return (f"{drive} isn't plugged in",

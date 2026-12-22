@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -599,9 +600,10 @@ class MoveNeverFollowsLinksTest(MoveTestCase):
 
     def test_a_planted_part_file_link_is_not_written_through(self):
         self.landed.mkdir()
-        (self.landed / "big.bin.part").symlink_to(self.secret)
+        (self.landed / ".ftptus-0123456789ab.part").symlink_to(self.secret)
         with self.assertRaises(OSError):
-            self.move()
+            jobs.move_payload(self.payload, self.landed, self.reports.append, lambda: False,
+                              tag="0123456789ab")
         self.assertEqual(self.secret.read_text(encoding="utf-8"), "keep me\n")
 
 
@@ -697,6 +699,12 @@ PLACEHOLDER = "size=-2\n0.pos=17268736\n"     # what lftp writes as it starts up
 HALF_WRITTEN = GOOD.rsplit("1.limit", 1)[0]
 
 
+def partial(path: Path, status: str = GOOD) -> None:
+    """A partial download as long as lftp's status says (a hole, no data)."""
+    with open(path, "wb") as fh:
+        fh.truncate(max(int(n) for n in re.findall(r"pos=(\d+)", status)) + 4_000_000)
+
+
 def sidecar(payload: Path, suffix: str = ".lftp-pget-status") -> Path:
     return payload.with_name(payload.name + suffix)
 
@@ -708,7 +716,7 @@ class ResumeStateFileTest(unittest.TestCase):
         tmp = temp_dir(self)
         (tmp / "dest").mkdir()
         self.payload = tmp / "dest" / "episode.mkv"
-        self.payload.write_bytes(b"x" * 1024)
+        partial(self.payload)
         self.status = sidecar(self.payload)
         self.backups = tmp / "app-cache" / "resume" / "job1"
         self.backup = self.backups / self.status.name
@@ -887,7 +895,7 @@ class ResumeStateFolderTest(unittest.TestCase):
         self.folder = self.root / "Show S01"
         (self.folder / "sub").mkdir(parents=True)
         self.episode = self.folder / "sub" / "e2.mkv"
-        self.episode.write_bytes(b"y" * 2048)
+        partial(self.episode)
         self.status = sidecar(self.episode)
         self.status.write_text(GOOD, encoding="utf-8")
         self.backups = self.root / "app-cache" / "job1"
@@ -1380,7 +1388,6 @@ class UnsaveableNamesJobTest(StartTestCase):
     def setUp(self):
         super().setUp()
         self.job = self.start(name="Show", remote_path="/data/Show", is_dir=True)
-        (self.dest / "Show").mkdir()
         (self.dest / "Show" / "plain.txt").write_bytes(b"x")
         self.enterContext(mock.patch.object(jobs, "count_ssh_children", return_value=0))
 
@@ -1786,6 +1793,10 @@ class UploadTestCase(StartTestCase):
         self.finished: list[tuple[str, bool, str]] = []
         self.manager.job_finished.connect(lambda i, ok, m: self.finished.append((i, ok, m)))
 
+    def mark(self, job: Job) -> str:
+        """What lftp prints once the target is the job's, for its source now."""
+        return f"{lftp.UPLOAD_STARTED_MARK} {self.manager._source_state(job)}"
+
     def add(self, source: Path | None = None, remote: str = "/up/Film [2024].mkv",
             is_dir: bool = False, **kw) -> Job:
         job = self.manager.add_upload(str(source or self.file), remote, is_dir, **kw)
@@ -1930,7 +1941,8 @@ class StartUploadTest(UploadTestCase):
         self.stop_lftp()
         job.phase = Phase.DONE
         self.run_job(folder)
-        self.assertIn('mkdir "/up/Show" && echo "ftptus-upload:" "sending" && mirror -R',
+        self.assertIn('mkdir "/up/Show" && echo "ftptus-upload:" "started" "'
+                      f'{self.manager._source_state(folder)}" && mirror -R',
                       self.stdin_text())
 
     def test_no_download_only_step_runs_for_an_upload(self):
@@ -1988,7 +2000,7 @@ class UploadOutcomeTest(UploadTestCase):
     def test_a_short_upload_sends_the_rest_then_gives_up(self):
         for attempt in range(jobs.SHORT_RETRIES):
             with self.assertLogs(jobs.log, "WARNING"):
-                self.lftp_says(self.job, lftp.UPLOAD_STARTED_MARK, self.du(4096), code=0)
+                self.lftp_says(self.job, self.mark(self.job), self.du(4096), code=0)
             settle(self.manager, self.job)
             self.assertIs(self.job.phase, Phase.QUEUED, attempt)
             self.run_job(self.job)
@@ -2010,7 +2022,7 @@ class UploadOutcomeTest(UploadTestCase):
         self.run_job(self.job)
 
     def test_continuing_what_the_server_already_has_restarts_it_once(self):
-        self.lftp_says(self.job, lftp.UPLOAD_STARTED_MARK, code=None)
+        self.lftp_says(self.job, self.mark(self.job), code=None)
         self.resume()
         self.assertEqual(self.manager._upload_modes[self.job.id], "continue")
         self.lftp_says(self.job, f"put: {self.file}: file size increased during transfer", code=1)
@@ -2018,8 +2030,9 @@ class UploadOutcomeTest(UploadTestCase):
         self.run_job(self.job)
         self.assertEqual(self.manager._upload_modes[self.job.id], "restart")
         text = self.stdin_text()
-        self.assertIn(f'echo "ftptus-upload:" "sending"\nput "{self.file}" -o', text)
-        self.assertNotIn("find -d 0", text)
+        self.assertIn('\nrm -f "/up/Film [2024].mkv"\n', text)
+        self.assertIn(f'\nput "{self.file}" -o', text)
+        self.assertNotIn(f"exit {lftp.UPLOAD_TAKEN_EXIT}", text)
         # A second time it is a real failure.
         self.resume()
         with self.assertLogs(jobs.log, "WARNING"):
@@ -2032,7 +2045,7 @@ class UploadControlTest(UploadTestCase):
     def test_pause_stops_lftp_and_resume_measures_then_continues(self):
         job = self.add()
         self.run_job(job)
-        self.lftp_says(job, lftp.UPLOAD_STARTED_MARK, code=None)
+        self.lftp_says(job, self.mark(job), code=None)
         with mock.patch.object(jobs.os, "getpgid", return_value=4_242_424), \
                 mock.patch.object(jobs.os, "killpg") as killpg:
             self.manager.pause(job.id)
@@ -2070,7 +2083,7 @@ class UploadControlTest(UploadTestCase):
     def test_quit_and_restart_keep_the_uploads_place(self):
         job = self.add()
         self.run_job(job)
-        self.lftp_says(job, lftp.UPLOAD_STARTED_MARK, code=None)
+        self.lftp_says(job, self.mark(job), code=None)
         job.done_bytes = 2500
         self.stop_lftp()
         self.manager.shutdown()
@@ -2087,12 +2100,12 @@ class UploadControlTest(UploadTestCase):
     def test_removing_an_upload_forgets_it(self):
         job = self.add()
         self.run_job(job)
-        self.lftp_says(job, lftp.UPLOAD_STARTED_MARK, code=None)
+        self.lftp_says(job, self.mark(job), code=None)
         self.stop_lftp()
         self.manager.pause(job.id)
         self.assertEqual(self.manager.upload_mode(job), "continue")
         self.manager.remove(job.id)
-        self.assertNotIn(job.id, self.manager._ours)
+        self.assertNotIn(job.id, self.manager._source_states)
         self.assertFalse(Path(job.log_path).exists())
 
     def test_progress_comes_from_the_meter_and_is_capped_at_the_total(self):
@@ -2311,7 +2324,8 @@ class MoverDrainingTest(unittest.TestCase):
             self.enterContext(mock.patch.object(jobs, name, value))
         self.release = __import__("threading").Event()
 
-        def slow_move(src, dst, on_bytes, is_cancelled, casefold=None, renamed=None):
+        def slow_move(src, dst, on_bytes, is_cancelled, casefold=None, renamed=None,
+                      tag=""):
             # One long write on a slow drive: cancel is only seen afterwards.
             self.release.wait(10)
             return (not is_cancelled(), dst.name)
@@ -2458,17 +2472,32 @@ class CarryOnWhereThePartialIsTest(StartTestCase):
 
     def test_a_partial_download_at_the_destination_carries_on_there(self):
         (self.dest / "b.mkv").write_bytes(b"x" * 10)
-        (self.dest / ("b.mkv" + jobs._STATUS)).write_text("size=20\n", encoding="utf-8")
+        (self.dest / ("b.mkv" + jobs._STATUS)).write_text(
+            "size=20\n0.pos=10\n0.limit=20\n", encoding="utf-8")
         with self.assertLogs(jobs.log, "INFO") as logs:
             job = self.start(**self.ran_before())
+            self.listed(job)
         self.assertFalse(job.use_staging)
         self.assertIn(f'-o "{self.dest}/b.mkv"', self.stdin_text())
         self.assertIn("carrying on at the destination", "\n".join(logs.output))
 
-    def test_only_the_status_file_is_enough(self):
-        (self.dest / ("b.mkv" + jobs._STATUS)).write_text("size=20\n", encoding="utf-8")
+    def listed(self, job) -> None:
+        """The listing that comes before carrying on has ended."""
+        self.manager._listings[job.id].write_text(
+            "-rw-r--r--  1/1  20 2024-01-02 03:04:05 /data/b.mkv\n", encoding="utf-8")
+        self.popen.return_value.poll.return_value = 0
+        self.manager._poll_running()
+
+    def test_only_the_status_file_is_not_enough(self):
+        (self.dest / ("b.mkv" + jobs._STATUS)).write_text(
+            "size=20\n0.pos=10\n0.limit=20\n", encoding="utf-8")
         job = self.start(**self.ran_before())
-        self.assertFalse(job.use_staging)
+        self.assertTrue(job.use_staging)            # there is nothing to carry on
+
+    def test_a_file_without_a_sign_of_lftp_is_not_a_partial_download(self):
+        (self.dest / "b.mkv").write_bytes(b"x" * 10)
+        job = self.start(**self.ran_before())
+        self.assertTrue(job.use_staging)
 
     def test_nothing_there_follows_the_rule(self):
         job = self.start(**self.ran_before())
@@ -2499,6 +2528,7 @@ class CarryOnWhereThePartialIsTest(StartTestCase):
             job.phase = Phase.PAUSED
             self.manager.enqueue_again(job.id)
             self.manager._start_due()
+        self.listed(job)
         self.assertTrue(job.use_staging)
         self.assertEqual(job.staging_root, str(old_root))
         self.assertIn(f'-o "{old_root / job.id}/b.mkv"', self.stdin_text())
@@ -2788,13 +2818,13 @@ class NameTakenAtStartTest(StartTestCase):
         self.assertIn("b (2).mkv", job.note)
         self.assertEqual((self.dest / "b.mkv").read_bytes(), b"someone else's")
 
-    def test_a_job_that_has_run_before_owns_what_is_there(self):
+    def test_having_run_before_doesnt_make_what_is_there_the_jobs(self):
         job = self.manager.add("b.mkv", "/data/b.mkv", False, str(self.dest))
         job.log_path = str(self.logs / f"{job.id}.log")          # it ran before
-        (self.dest / "b.mkv").write_bytes(b"partial")
+        (self.dest / "b.mkv").write_bytes(b"someone else's")
         self.manager._start_due()
-        self.assertEqual(job.local_name, "b.mkv")
-        self.assertIn(f'-o "{self.dest}/b.mkv"', self.stdin_text())
+        self.assertEqual(job.local_name, "b (2).mkv")
+        self.assertIn(f'-o "{self.dest}/b (2).mkv"', self.stdin_text())
 
 
 class QueueWriterTest(unittest.TestCase):
@@ -2893,7 +2923,6 @@ class NetworkFilesystemScanTest(StartTestCase):
     def test_never_measured_on_the_windows_thread_and_never_waited_for(self):
         job = self.start_on_share()
         folder = self.dest / "Show"
-        folder.mkdir()
         (folder / "a.mkv").write_bytes(b"x" * 300)
         status = folder / ("a.mkv" + jobs._STATUS)
         status.write_text("size=600\n0.pos=300\n0.limit=600\n", encoding="utf-8")
@@ -2981,12 +3010,12 @@ class LogCapTest(StartTestCase):
         self.enterContext(mock.patch.object(jobs, "LOG_KEEP_BYTES", 2_000))
         job = self.start()
         handle = self.manager._logs[job.id]
-        handle.write(lftp.UPLOAD_STARTED_MARK + "\n" + "x" * 20 + "\n")
+        handle.write(f"{lftp.UPLOAD_STARTED_MARK} 0a\n{lftp.UPLOAD_STARTED_MARK} ab12\n")
         for i in range(2000):
             handle.write(f"debug line {i}\n")
         handle.flush()
         self.manager._cap_log(job)
-        self.assertTrue(jobs._log_contains(job, lftp.UPLOAD_STARTED_MARK.encode()))
+        self.assertEqual(jobs._started_mark(job), "ab12")
 
     def test_a_short_log_is_left_alone(self):
         job = self.start()

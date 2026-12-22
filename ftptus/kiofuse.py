@@ -97,11 +97,16 @@ def is_kiofuse(path: str | os.PathLike) -> bool:
 
 
 def address_of(path: str | os.PathLike) -> str:
-    """The share address a kio-fuse folder stands for ("" if it isn't one)."""
+    """The share address a kio-fuse folder stands for ("" if it isn't one).
+    What would end or change the path in an address ("Vol #1", "100%") is
+    percent-encoded, and a space at its end, which clean_address trims."""
     parts = split(path)
     if parts is None:
         return ""
     _root, scheme, authority, rest = parts
+    rest = rest.replace("%", "%25").replace("#", "%23").replace("?", "%3F")
+    if rest.endswith(" "):
+        rest = rest[:-1] + "%20"
     return f"{scheme}://{authority}{rest}"
 
 
@@ -129,13 +134,28 @@ def share_name(path: str | os.PathLike) -> str:
     return _share(parts[3]) or _without_user(parts[2])
 
 
+# The kio-fuse folder of the last share it opened for us: it is today's, even
+# if the mount table doesn't list it yet.
+_answered = ""
+
+
+def _is_there(folder: str) -> bool:
+    """Is `folder` there?  One that says nothing in time counts: it is open,
+    if slow, and opening it again wouldn't help.  (places.missing_drive keeps
+    anything from being saved to it.)"""
+    from . import fsinfo
+    return fsinfo.is_folder(folder) or fsinfo.is_hung(folder)
+
+
 def live_root() -> str:
     """kio-fuse's folder for this login ("" when it isn't running)."""
     if sys.platform == "darwin":
         return ""
+    if _answered and _is_there(_answered):
+        return _answered
     from .fsinfo import mounts
     for m in mounts():
-        if m.fstype == FSTYPE and _PATH.match(m.target + "/x/y") and os.path.isdir(m.target):
+        if m.fstype == FSTYPE and _PATH.match(m.target + "/x/y") and _is_there(m.target):
             return m.target
     return ""
 
@@ -148,7 +168,7 @@ def is_stale(path: str | os.PathLike) -> bool:
         return False
     if parts[0] != live_root():
         return True
-    return not os.path.isdir(share_root(path))
+    return not _is_there(share_root(path))
 
 
 def translate(path: str) -> str:
@@ -160,7 +180,7 @@ def translate(path: str) -> str:
         return path
     _root, scheme, authority, rest = parts
     candidate = f"{live}/{scheme}/{authority}{rest}"
-    return candidate if os.path.isdir(share_root(candidate)) else path
+    return candidate if _is_there(share_root(candidate)) else path
 
 
 # ---- opening an address ---------------------------------------------------------------
@@ -202,6 +222,8 @@ def mount(address: str, timeout_ms: int = MOUNT_TIMEOUT_MS) -> tuple[str, str]:
     if not is_kiofuse(path) or not os.path.isdir(path):
         return "", (f"Couldn't open {shown_address(clean)}. Check the share's name, and "
                     "that you can open it in Dolphin.")
+    global _answered
+    _answered = split(path)[0]
     return path, ""
 
 

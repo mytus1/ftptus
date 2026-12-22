@@ -66,11 +66,14 @@ class ScriptTest(unittest.TestCase):
         self.assertTrue(lines[at + 1].startswith("mirror "))
         self.assertTrue(lines[at - 1].startswith("open "))
 
-    def test_otherwise_the_script_is_as_it_was(self):
-        for is_dir, path in ((True, ""), (False, "/state/logs/abc.contents")):
-            with self.subTest(is_dir=is_dir):
-                text = lftp.build_script(**self.ARGS, is_dir=is_dir, contents_path=path)
-                self.assertEqual(text, lftp.build_script(**self.ARGS, is_dir=is_dir))
+    def test_a_file_is_listed_too_without_waiting_long_for_the_server(self):
+        lines = lftp.build_script(**self.ARGS, is_dir=False,
+                                  contents_path="/state/logs/abc.contents").splitlines()
+        at = lines.index('find -l "/data/My Show" > "/state/logs/abc.contents" || echo -n')
+        self.assertEqual(lines[at - 1], "set net:max-retries 2")
+        before = [ln for ln in lines[:at - 1] if ln.startswith("set net:max-retries ")]
+        self.assertEqual(lines[at + 1], before[-1])
+        self.assertTrue(lines[at + 2].startswith("pget "))
 
     def test_a_listing_file_that_isnt_a_full_path_or_has_a_line_break(self):
         for bad in ("logs/abc.contents", "/state/logs/a\nb.contents"):
@@ -155,7 +158,7 @@ class FolderJobTest(StartTestCase):
                       self.stdin_text())
         job.contents_path.write_text(LISTING)
         target = self.dest / "My Show" / "Season 1"
-        target.mkdir(parents=True)
+        target.mkdir()
         (target / "ep 1.mkv").write_bytes(b"x" * 4096)
         (target / ("ep 1.mkv" + progress.STATUS_SUFFIX)).write_text("size=1048593\n")
         self.popen.return_value.poll.return_value = None
@@ -164,10 +167,11 @@ class FolderJobTest(StartTestCase):
         self.assertEqual(job.file_busy, {"Season 1/ep 1.mkv"})
         self.assertEqual(len(job_files(job)), 4)
 
-    def test_a_single_file_is_never_listed(self):
+    def test_a_single_file_is_listed_but_has_nothing_inside(self):
         job = self.start()
-        self.assertNotIn("find -l", self.stdin_text())
-        self.assertFalse(job.contents_path.exists())
+        self.assertIn("find -l", self.stdin_text())           # to see later if it changed
+        job.contents_path.write_text("-rw-r--r--  1/1  9 2024-01-02 03:04:05 /data/b.mkv\n")
+        self.assertEqual(job_files(job), [])
 
     def test_the_listing_goes_with_the_job(self):
         job = self.start(name="My Show", remote_path="/data/My Show", is_dir=True)
@@ -189,7 +193,6 @@ class FolderJobTest(StartTestCase):
     def test_a_paused_folder_is_measured_when_its_row_is_opened(self):
         job = self.start(name="My Show", remote_path="/data/My Show", is_dir=True)
         job.contents_path.write_text(LISTING)
-        (self.dest / "My Show").mkdir()
         (self.dest / "My Show" / "notes.txt").write_bytes(b"hello\n")
         self.manager._procs.clear()
         job.phase = Phase.PAUSED
@@ -246,7 +249,6 @@ class FileSpeedTest(StartTestCase):
     def test_measured_at_each_check_and_gone_when_it_stops(self):
         job = self.start(name="My Show", remote_path="/data/My Show", is_dir=True)
         target = self.dest / "My Show"
-        target.mkdir(parents=True)
         part = target / "ep 1.mkv"
         (target / ("ep 1.mkv" + progress.STATUS_SUFFIX)).write_text("size=1048593\n")
         self.popen.return_value.poll.return_value = None

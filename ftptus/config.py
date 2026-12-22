@@ -9,8 +9,11 @@ import re
 import typing
 import uuid
 from dataclasses import MISSING, asdict, dataclass, field, fields
+from pathlib import Path
 
-from .paths import DEFAULT_STAGING, SETTINGS_FILE, default_downloads_dir, ensure_dirs, write_private_file
+from .paths import (
+    DEFAULT_STAGING, SETTINGS_FILE, default_downloads_dir, ensure_dirs, fsync_dir, write_private_file,
+)
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +49,6 @@ MAX_RECENT = 12
 # A saved server: the connection fields copied in and out of Settings when
 # switching (Settings.use_server), plus an id and an optional name.
 SERVER_FIELDS = ("protocol", "host", "port", "user", "auth_mode", "remote_root")
-MAX_SERVERS = 100
 MAX_SERVER_NAME = 60
 _SERVER_ID = re.compile(r"^[a-f0-9]{8,32}$")
 
@@ -85,6 +87,11 @@ LFTP_SET_LINES = (
     "set cmd:save-cwd-history no",
     "set cmd:save-rl-history no",
 )
+
+
+# A settings file that is there but couldn't be read or kept a copy of: it may
+# be whole, so nothing is saved over it until it has been read (Settings.load).
+_unread: Path | None = None
 
 
 @dataclass
@@ -138,6 +145,10 @@ class Settings:
     # (seconds since the epoch; 0 = no scheduled start).  One-off: cleared
     # once it has passed and the transfers have started.
     scheduled_start: float = 0.0
+
+    # What to tell the person about how load() went ("" when all was well).
+    # (No annotation: not a setting, and not saved.)
+    load_problem = ""
 
     # ---- saved servers -------------------------------------------------
     def connection_fields(self) -> dict:
@@ -220,38 +231,35 @@ class Settings:
         return any((e["host"], e["user"], int(e["port"])) == (host, user, int(port))
                    for e in self.servers)
 
-    def _check_servers(self) -> None:
-        """Keep only usable saved servers; adopt the old single connection."""
-        from .validation import has_control_chars, is_valid_host, is_valid_user
-        kept, seen = [], set()
-        for entry in self.servers[:MAX_SERVERS]:
-            try:
-                ok = (isinstance(entry.get("id"), str) and _SERVER_ID.match(entry["id"])
-                      and entry["id"] not in seen
-                      and entry.get("protocol") in PROTOCOLS
-                      and isinstance(entry.get("host"), str) and is_valid_host(entry["host"])
-                      and isinstance(entry.get("user"), str) and is_valid_user(entry["user"])
-                      and isinstance(entry.get("port"), int) and not isinstance(entry["port"], bool)
-                      and 1 <= entry["port"] <= 65535
-                      and entry.get("auth_mode") in AUTH_MODES
-                      and isinstance(entry.get("remote_root"), str)
-                      and not has_control_chars(entry["remote_root"])
-                      and isinstance(entry.get("name", ""), str))
-            except (AttributeError, TypeError):
-                ok = False
-            if not ok:
+    def _check_servers(self, connection_ok: bool) -> int:
+        """Keep only usable saved servers (returns how many were left out);
+        adopt the old single connection.  connection_ok: the connection in
+        use was read whole; otherwise its saved entry is the one to trust."""
+        kept, seen, left_out = [], set(), 0
+        for entry in self.servers:
+            if not _is_connection(entry) or not isinstance(entry.get("name", ""), str):
                 log.warning("left out an unusable saved server in %s", SETTINGS_FILE)
+                left_out += 1
                 continue
-            seen.add(entry["id"])
-            clean = {"id": entry["id"], "name": _clean_name(entry.get("name", ""))}
+            clean = {"id": entry.get("id"), "name": _clean_name(entry.get("name", ""))}
             clean.update({k: entry[k] for k in SERVER_FIELDS})
+            if not isinstance(clean["id"], str) or not _SERVER_ID.fullmatch(clean["id"]) \
+                    or clean["id"] in seen:
+                if any({**e, "id": ""} == {**clean, "id": ""} for e in kept):
+                    continue                     # the same server twice
+                clean["id"] = uuid.uuid4().hex[:12]
+            seen.add(clean["id"])
             kept.append(clean)
         self.servers = kept
         if self.server(self.current_server) is None:
             self.current_server = ""
+        if not connection_ok and self.use_server(self.current_server):
+            return left_out
         # Settings from before saved servers (or a current entry that went
         # missing): the connection in use becomes a saved server.
-        self.sync_current_server()
+        if _is_connection(self.connection_fields()):
+            self.sync_current_server()
+        return left_out
 
     def remember_destination(self, path: str) -> None:
         path = str(path)
@@ -267,39 +275,80 @@ class Settings:
 
         The file may have been edited by hand, damaged, or written by another
         version, so nothing in it is trusted: a value of the wrong type is
-        replaced by the default (with a warning), numbers are kept within
-        sane ranges, and a file that can't be read at all is kept as
-        settings.json.bad, so the next save doesn't silently replace it.
+        replaced by the default (with a warning) and numbers are kept within
+        sane ranges.  Whatever is left out, the file as it was is kept as
+        settings.json.bad (_keep_bad_file).  A file that is there but can't be
+        read (a drive that fails, no permission) may be whole: it is left
+        alone, and save() does nothing until it has been read.
+        `load_problem` says what to tell the person.
         """
+        global _unread
+        _unread = None
         try:
             ensure_dirs()
         except OSError as exc:
             log.warning("could not create the app's folders: %s", exc)
-        if not SETTINGS_FILE.exists():
-            return cls()
-        try:
-            raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError) as exc:
-            log.warning("could not read %s: %s", SETTINGS_FILE, exc)
-            _keep_bad_file()
-            return cls()
-        if not isinstance(raw, dict):
-            log.warning("ignoring %s: not a settings object", SETTINGS_FILE)
-            _keep_bad_file()
-            return cls()
         settings = cls()
+        try:
+            data = SETTINGS_FILE.read_bytes()
+        except FileNotFoundError:
+            return settings
+        except OSError as exc:
+            log.warning("could not read %s: %s", SETTINGS_FILE, exc)
+            _unread = SETTINGS_FILE
+            settings.load_problem = UNREADABLE
+            return settings
+        try:
+            raw = json.loads(data.decode("utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("not a settings object")
+        except (ValueError, RecursionError) as exc:
+            log.warning("could not read %s: %s", SETTINGS_FILE, exc)
+            bad = _keep_bad_file(data)
+            if bad is None:
+                settings.load_problem = UNREADABLE
+                return settings
+            try:
+                os.unlink(SETTINGS_FILE)
+            except OSError as exc2:
+                log.warning("could not remove the damaged %s: %s", SETTINGS_FILE, exc2)
+            settings.load_problem = DAMAGED.format(file=bad.name)
+            return settings
         hints = typing.get_type_hints(cls)
+        damaged: set[str] = set()
+        lost = 0                        # saved servers that couldn't be read
         for f in fields(cls):
             if f.name not in raw:
                 continue
             value = _checked_value(f.name, hints[f.name], raw[f.name], getattr(settings, f.name))
-            if value is not MISSING:
-                setattr(settings, f.name, value)
-        settings._check_choices()
+            if value is MISSING:
+                damaged.add(f.name)
+                continue
+            if isinstance(value, list) and len(value) != len(raw[f.name]):
+                damaged.add(f.name)
+                if f.name == "servers":
+                    lost = len(raw[f.name]) - len(value)
+            setattr(settings, f.name, value)
+        connection_ok = not damaged.intersection(SERVER_FIELDS) \
+            and all(name in raw for name in SERVER_FIELDS) \
+            and _is_connection(settings.connection_fields())
+        lost += settings._check_choices(connection_ok)
+        if damaged or lost:
+            bad = _keep_bad_file(data)
+            if "servers" in damaged and not lost:
+                settings.load_problem = NO_SERVERS
+            elif lost:
+                settings.load_problem = ("A saved server couldn't be read and was left out."
+                                         if lost == 1 else f"{lost} saved servers couldn't be "
+                                         "read and were left out.")
+            if settings.load_problem:
+                settings.load_problem += (f" The settings as they were are kept as {bad.name}."
+                                          if bad else NOT_SAVED)
         return settings
 
-    def _check_choices(self) -> None:
-        """Values that must be one of a few, and numbers within their ranges."""
+    def _check_choices(self, connection_ok: bool = True) -> int:
+        """Values that must be one of a few, and numbers within their ranges.
+        Returns how many saved servers were left out (_check_servers)."""
         if self.protocol not in PROTOCOLS:
             log.warning("unknown protocol %r in %s; using SFTP", self.protocol, SETTINGS_FILE)
             self.protocol = "sftp"
@@ -324,12 +373,16 @@ class Settings:
             self.scheduled_start = 0.0
         if len(self.recent_destinations) > MAX_RECENT:
             self.recent_destinations = self.recent_destinations[:MAX_RECENT]
-        self._check_servers()
+        return self._check_servers(connection_ok)
 
     def save(self) -> None:
         """Write the settings atomically (owner-only file).  A failure, e.g. a
         full or read-only disk, is logged rather than raised: the settings
-        stay in effect for this session."""
+        stay in effect for this session.  Never over a file load() couldn't
+        read."""
+        if _unread == SETTINGS_FILE and os.path.lexists(SETTINGS_FILE):
+            log.warning("not saving over %s, which couldn't be read", SETTINGS_FILE)
+            return
         try:
             ensure_dirs()
             write_private_file(SETTINGS_FILE, json.dumps(asdict(self), indent=2))
@@ -402,16 +455,60 @@ def _checked_value(name: str, hint, value, default):
     return value
 
 
-def _keep_bad_file() -> None:
-    """Keep a settings file that couldn't be read as settings.json.bad, so
-    the next save doesn't silently replace what may still be recoverable."""
-    bad = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".bad")
+NOT_SAVED = (" That file was left alone, and changes made now aren't saved. Check that the "
+             "drive it is on works and isn't full, then start FTPtus again.")
+UNREADABLE = "Your saved settings couldn't be read, so FTPtus started without them." + NOT_SAVED
+DAMAGED = ("Your saved settings are damaged, so FTPtus started without them. The damaged file "
+           "is kept as {file}.")
+NO_SERVERS = "Your saved servers couldn't be read and were left out."
+
+
+def _is_connection(entry) -> bool:
+    """Whether `entry` has every connection field, each one usable."""
+    from .validation import has_control_chars, is_valid_host, is_valid_user
     try:
-        os.replace(SETTINGS_FILE, bad)
+        return bool(
+            entry.get("protocol") in PROTOCOLS
+            and isinstance(entry.get("host"), str) and is_valid_host(entry["host"])
+            and isinstance(entry.get("user"), str) and is_valid_user(entry["user"])
+            and isinstance(entry.get("port"), int) and not isinstance(entry["port"], bool)
+            and 1 <= entry["port"] <= 65535
+            and entry.get("auth_mode") in AUTH_MODES
+            and isinstance(entry.get("remote_root"), str)
+            and not has_control_chars(entry["remote_root"]))
+    except (AttributeError, TypeError):
+        return False
+
+
+def _keep_bad_file(data: bytes) -> Path | None:
+    """Keep `data`, a settings file that couldn't be read in full, as
+    settings.json.bad beside it, or .bad-2, .bad-3 ...: never over an earlier
+    one, nor twice.  Returns the file.  None if that failed: then nothing is
+    saved over the original (Settings.save)."""
+    global _unread
+    bad, n = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".bad"), 1
+    try:
+        while os.path.lexists(bad):
+            if bad.is_file() and bad.read_bytes() == data:
+                return bad
+            n += 1
+            bad = SETTINGS_FILE.with_name(f"{SETTINGS_FILE.name}.bad-{n}")
+        fd = os.open(bad, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            os.unlink(bad)              # only part of it: no use to anyone
+            raise
+        fsync_dir(bad.parent)
     except OSError as exc:
         log.warning("could not keep the unreadable settings as %s: %s", bad, exc)
-    else:
-        log.warning("kept the unreadable settings as %s; starting with the defaults", bad)
+        _unread = SETTINGS_FILE
+        return None
+    log.warning("kept the settings as they were as %s", bad)
+    return bad
 
 
 def _clean_name(name) -> str:

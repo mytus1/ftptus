@@ -154,7 +154,8 @@ from .theme import (
 from .widgets import (
     TransferTarget,
     choose_folder,
-    OWN_HIGHLIGHT, ActionButton, Card, IconButton, Spinner, icon, label, plain_tooltip,
+    OWN_HIGHLIGHT, ActionButton, Card, IconButton, Spinner, icon, label, let_go,
+    plain_tooltip,
 )
 
 __all__ = ["LocalPane", "REMOTE_ENTRIES_MIME"]
@@ -877,7 +878,7 @@ class _LocalList(QTreeView):
         act.setEnabled(not self._auto_fit)
         act.triggered.connect(self.fit_columns_to_window)
         menu.exec(self.header().mapToGlobal(pos))
-        menu.deleteLater()
+        let_go(menu)
 
     def column_state(self) -> str:
         raw = bytes(self.header().saveState().toBase64()).decode("ascii")
@@ -1343,7 +1344,8 @@ class _LocationBar(_Field):
     turns it into the text box with the path selected; Esc goes back to
     the breadcrumbs (Enter or Space types again); Tab moves on."""
 
-    navigate = Signal(str)
+    navigate = Signal(str)       # a folder's real path (a breadcrumb)
+    typed = Signal(str)          # what was typed, as it was typed
     focus_elsewhere = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -1433,10 +1435,10 @@ class _LocationBar(_Field):
             self.focus_elsewhere.emit()
 
     def _commit(self) -> None:
-        text = self.edit.text().strip()
+        text = self.edit.text()
         self.cancel_editing()
-        if text:
-            self.navigate.emit(text)
+        if text.strip():
+            self.typed.emit(text)
 
 
 # ---- the header's places button ------------------------------------------------------
@@ -1852,6 +1854,7 @@ class LocalPane(QWidget):
         self._btn_up.clicked.connect(self._go_up)
         self._btn_refresh.clicked.connect(self.refresh)
         self._loc.navigate.connect(self.set_folder)
+        self._loc.typed.connect(self._open_typed)
         self._loc.focus_elsewhere.connect(lambda: self.table.setFocus(Qt.OtherFocusReason))
         self._filter.textChanged.connect(self._on_filter)
         self._filter.leave_down.connect(self._focus_list)
@@ -1928,7 +1931,21 @@ class LocalPane(QWidget):
                 self._open_address(kiofuse.address_of(path))
                 return
             path = live
-        target = localfs.resolve_typed(path, self._current, self._home())
+        # A path from here on is a real one, opened exactly as it is.
+        self._open_folder(localfs.normalize(path) if path.startswith("/")
+                          else localfs.resolve_typed(path, self._current, self._home()))
+
+    def _open_typed(self, text: str) -> None:
+        """What was typed in the location box: spaces around it are a slip,
+        unless there is a folder named with them."""
+        plain = text.strip()
+        if kiofuse.is_address(plain) or kiofuse.is_stale(plain):
+            self.set_folder(plain)
+        else:
+            self._open_folder(localfs.resolve_typed(text, self._current, self._home(),
+                                                    fsinfo.is_folder))
+
+    def _open_folder(self, target: str) -> None:
         if not target:
             return
         self._loc.cancel_editing()
@@ -1954,7 +1971,9 @@ class LocalPane(QWidget):
             return                      # asked for by someone else, or superseded
         self._opening = ""
         if path:
-            self.set_folder(path)
+            # Opened a moment ago, so not a stale one, whatever the mount
+            # table says: never asked for a second time from here.
+            self._open_folder(localfs.normalize(path))
         else:
             self.message.emit(problem, "warning")
 
@@ -2341,7 +2360,7 @@ class LocalPane(QWidget):
 
     def _on_folder_changed(self, path: str) -> None:
         if self._watch_parent and path == self._watch_parent and path != self._watch_target \
-                and os.path.isdir(self._watch_target):
+                and fsinfo.is_folder(self._watch_target):
             return                         # something beside the open folder changed
         if not self._watch_timer.isActive():
             self._watch_timer.start()      # at most once per _WATCH_MS, never starved
@@ -2765,14 +2784,14 @@ class LocalPane(QWidget):
         try:
             return self.ask_name(dialog)
         finally:
-            dialog.deleteLater()
+            let_go(dialog)
 
     def _confirm(self, entries: list[LocalEntry], why: str) -> bool:
         box = self.delete_question(entries, why)
         try:
             return bool(self.ask_confirm(box))
         finally:
-            box.deleteLater()
+            let_go(box)
 
     def _change(self, paths: list[str], work: Callable[[], object],
                 done: Callable[[object], None]) -> None:
@@ -3141,7 +3160,7 @@ class LocalPane(QWidget):
         if self._page in ("empty", "hidden-only", "nomatch"):
             menu = self.menu_for_empty()
             menu.exec(self._state.mapToGlobal(pos))
-            menu.deleteLater()
+            let_go(menu)
 
     def _add_hidden_action(self, menu: QMenu) -> None:
         act = menu.addAction("Show hidden files")
@@ -3155,7 +3174,7 @@ class LocalPane(QWidget):
         menu = self.menu_for_row(idx.row()) if idx.isValid() else self.menu_for_empty()
         if menu is not None:
             menu.exec(self.table.viewport().mapToGlobal(pos))
-            menu.deleteLater()
+            let_go(menu)
 
     def _menu_key(self, row: int) -> None:
         rect = self.table.visualRect(self._model.index(row, COL_NAME)) if row >= 0 else QRect()
@@ -3240,6 +3259,8 @@ class LocalPane(QWidget):
 
     def _choose_other(self) -> None:
         start = self._current or self._fallback
+        if fsinfo.not_answering(start):
+            start = self._home()            # the folder dialog would wait for it
         chosen = self.folder_chooser(self.window(), "Choose a folder", start)
         if chosen:
             self.set_folder(chosen)

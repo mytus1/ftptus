@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QSizePolicy, QStyle, QTextEdit, QToolTip, QVBoxLayout, QWidget,
 )
 
-from .. import APP_TITLE, __version__, lftp, messages, places
+from .. import APP_TITLE, __version__, fsinfo, lftp, messages, places
 from ..humanize import friendly_date, friendly_size
 from ..jobs import Job, Phase
 from .downloads_panel import (
@@ -47,6 +47,24 @@ REFRESH_MS = 1000               # live refresh while the dialog is open
 SIGN_IN = ("Enter password", ("dialog-password", "lock", "object-locked"),
            "Sign in to the server again with your password.")
 SIGN_IN_ADVICE = "Press Enter password to sign in again, or check your sign-in in Settings."
+# The same failure for a transfer of another server than the one in use: that
+# server's password is only ever asked for once the app is on it.
+SWITCH = ("Switch server", ("network-connect", "network-server"),
+          "Go to this transfer's server, to sign in there.")
+
+
+def switch_advice(job: Job) -> str:
+    return (f"This transfer is for {_account(job)}. Press Switch server and sign in "
+            "there, then try it again.")
+
+
+def not_saved_advice(job: Job) -> str:
+    return (f"This transfer is for {_account(job)}, which is no longer one of your servers. "
+            "Add it again under ☰ › Servers, sign in, then try again.")
+
+
+def _account(job: Job) -> str:
+    return shown_name(f"{job.user} on {job.host}" if job.user else job.host)
 
 
 # ---- small helpers -------------------------------------------------------------
@@ -263,6 +281,15 @@ class DetailsDialog(QDialog):
                 ``show_on_server_requested``: the window checks the job is
                 for the server it is connected to, then shows its path.
 
+    server_of   called with the job: "here" when its server is the one in use
+                (also without this), "saved" when it is another saved one,
+                "gone" when it is no longer saved.  "Enter password" is only
+                for a transfer of the server in use.
+    on_switch_server
+                called with the JOB ID by "Switch server", offered instead
+                for a "saved" one; the dialog then closes, unless it returns
+                False.  For a "gone" one the advice says what to do.
+
     The footer carries the list row's main action.  For a finished upload
     that is "Show on the server": it emits ``show_on_server_requested`` with
     the job's id and closes the dialog (offered only when something is
@@ -276,13 +303,16 @@ class DetailsDialog(QDialog):
     show_on_server_requested = Signal(str)     # the JOB ID: show it in the server pane
 
     def __init__(self, job: Job, parent: QWidget | None = None, *,
-                 manager=None, on_sign_in=None, on_show_on_server=None) -> None:
+                 manager=None, on_sign_in=None, on_show_on_server=None,
+                 server_of=None, on_switch_server=None) -> None:
         super().__init__(parent)
         if on_show_on_server is not None:
             self.show_on_server_requested.connect(on_show_on_server)
         self._job = job
         self._manager = manager
         self._on_sign_in = on_sign_in
+        self._server_of = server_of
+        self._on_switch_server = on_switch_server
         self._state: CardState | None = None
         self._action = ""
         self._signed_in = False          # "Enter password" was used for this failure
@@ -296,7 +326,7 @@ class DetailsDialog(QDialog):
         self._log_text = ""
         # Replaceable, so previews never launch a real file manager.
         self.opener = open_in_file_manager
-        self.folder_exists = os.path.isdir
+        self.folder_exists = fsinfo.is_folder
         self.setWindowTitle(details_title(job))
         self.setMinimumWidth(560)
         what = "upload" if job.is_upload else "download"
@@ -424,7 +454,7 @@ class DetailsDialog(QDialog):
         return self._state.line if self._state else ""
 
     def action_key(self) -> str:
-        """The footer action: pause | resume | retry | open | show | sign_in | ''."""
+        """The footer action: pause | resume | retry | open | show | sign_in | switch | ''."""
         return self._action
 
     def is_live(self) -> bool:
@@ -456,7 +486,10 @@ class DetailsDialog(QDialog):
 
         changed = False
         failed = job.phase is Phase.FAILED
-        advice = SIGN_IN_ADVICE if key == "sign_in" else state.advice
+        advice = {"sign_in": SIGN_IN_ADVICE, "switch": switch_advice(job)}.get(key, state.advice)
+        if failed and self._on_sign_in is not None and is_sign_in_problem(job) \
+                and self._where(job) == "gone":
+            advice = not_saved_advice(job)
         if failed and self.problem.text.text() != advice:
             self.problem.set_text(advice)
             changed = True
@@ -523,13 +556,19 @@ class DetailsDialog(QDialog):
             self.status.setAccessibleName(state.line)
 
     # ---- footer action ------------------------------------------------------------
+    def _where(self, job: Job) -> str:
+        return self._server_of(job) if self._server_of is not None else "here"
+
     def _action_key(self, job: Job, state: CardState) -> str:
         key = state.action
         if self._gone:
             return ""
-        if (key == "retry" and self._on_sign_in is not None and not self._signed_in
-                and is_sign_in_problem(job)):
-            return "sign_in"
+        if key == "retry" and self._on_sign_in is not None and is_sign_in_problem(job):
+            where = self._where(job)
+            if where == "here" and not self._signed_in:
+                return "sign_in"
+            if where == "saved" and self._on_switch_server is not None:
+                return "switch"
         if key in ("pause", "resume", "retry") and self._manager is None:
             return ""
         if key == "show" and not self.isSignalConnected(
@@ -546,7 +585,7 @@ class DetailsDialog(QDialog):
         if not key:
             self.action_button.hide()
             return True
-        text, names, tip = SIGN_IN if key == "sign_in" else ACTIONS[key]
+        text, names, tip = {"sign_in": SIGN_IN, "switch": SWITCH}.get(key) or ACTIONS[key]
         if key in ("pause", "resume", "retry", "show"):
             tip = action_tip(key, self._job)
         self.action_button.setText(text)
@@ -572,8 +611,12 @@ class DetailsDialog(QDialog):
             self.accept()                 # the server pane shows it now
             return
         elif key == "sign_in" and self._on_sign_in is not None:
-            if self._on_sign_in() is not False:
+            if self._where(job) == "here" and self._on_sign_in() is not False:
                 self._signed_in = True
+        elif key == "switch" and self._on_switch_server is not None:
+            if self._on_switch_server(job.id) is not False:
+                self.accept()             # the window signs in there now
+                return
         self.refresh()
 
     # ---- facts ------------------------------------------------------------------

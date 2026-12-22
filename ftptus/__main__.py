@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import importlib.util
 import logging
@@ -167,6 +168,14 @@ def make_application(argv: list[str] | None = None, theme_mode: str | None = Non
 
 
 # ---- one instance at a time ---------------------------------------------------
+def _lock_paths() -> list[Path]:
+    """The files a running copy holds locked: one beside the queue, which two
+    copies must never write at once, and one beside the settings, the only one
+    1.1.1 and earlier took (one may still be running after an upgrade)."""
+    from .paths import CONFIG_DIR, STATE_DIR
+    return [CONFIG_DIR / "instance.lock", STATE_DIR / "instance.lock"]
+
+
 def _instance_paths() -> tuple[Path, str]:
     """Lock file and local-socket path, kept next to the app's own state so a
     test run with FTPTUS_HOME never collides with the real app."""
@@ -184,15 +193,53 @@ def _instance_paths() -> tuple[Path, str]:
 
 def _acquire_instance_lock(lock_path: Path):
     """Hold an exclusive lock for the app's lifetime; None if another instance
-    already runs.  The lock goes away by itself if the process dies."""
+    already runs.  The lock goes away by itself if the process dies.  Raises
+    NoLocks where files can't be locked at all (some network home folders),
+    and OSError if the file can't be made."""
     lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as exc:
         os.close(fd)
-        return None
+        if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+            return None
+        raise NoLocks(exc.errno, exc.strerror, str(lock_path)) from None
     return fd
+
+
+class NoLocks(OSError):
+    """Files can't be locked in this folder."""
+
+
+def _acquire_instance_locks(lock_paths: list[Path]) -> tuple[list[int] | None, bool]:
+    """(the locks held, or None if another instance has one of them; whether
+    all of them could be locked, so that this is certain)."""
+    held: list[int] = []
+    certain = True
+    for path in lock_paths:
+        try:
+            fd = _acquire_instance_lock(path)
+        except NoLocks as exc:
+            log.warning("can't tell by a lock whether FTPtus already runs: %s", exc)
+            certain = False
+            continue
+        if fd is None:
+            for other in held:
+                os.close(other)
+            return None, True
+        held.append(fd)
+    return held, certain
+
+
+def _no_folder_text(exc: OSError) -> str:
+    """Why the app can't start without its own folders."""
+    from .localfs import shown_name
+    where = shown_name(str(exc.filename or "its settings folder"))
+    return (f"{APP_TITLE} can't start, because it can't write to a folder it keeps its "
+            f"settings and transfers in:\n\n  {where}\n  {exc.strerror or exc}\n\n"
+            "Check that your account may write there and that the drive isn't full or "
+            "read-only, then start it again.")
 
 
 def _ask_running_instance_to_show(sock_path: str) -> bool:
@@ -295,6 +342,16 @@ def _show_missing_dialog(text: str, critical: bool = True) -> None:
     del app
 
 
+def _say_load_problem(window, text: str) -> None:
+    """Over the window, until it is dismissed; the app carries on meanwhile."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+    box = QMessageBox(QMessageBox.Warning, APP_TITLE, text, QMessageBox.Ok, window)
+    box.setTextFormat(Qt.PlainText)
+    box.setAttribute(Qt.WA_DeleteOnClose)
+    box.open()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else argv)
     _setup_logging(args.verbose)
@@ -310,23 +367,32 @@ def main(argv: list[str] | None = None) -> int:
     from .paths import ensure_dirs
     from .ui.main_window import MainWindow
 
-    ensure_dirs()
-    settings = Settings.load()      # read-only here; the light/dark choice applies at once
-    app = make_application(sys.argv, theme_mode=settings.theme)
-
     lock_path, sock_path = _instance_paths()
-    lock_fd = _acquire_instance_lock(lock_path)
-    if lock_fd is None:
+    try:
+        ensure_dirs()
+        locks, certain = _acquire_instance_locks(_lock_paths())
+    except OSError as exc:
+        text = _no_folder_text(exc)
+        print(text, file=sys.stderr)
+        _show_missing_dialog(text)
+        return 1
+    # Where nothing can be locked, a copy that answers is running all the same.
+    if locks is None or not certain:
         if _ask_running_instance_to_show(sock_path):
             log.info("already running; brought the existing window forward")
-        else:
+            return 0
+        if locks is None:
             log.warning("another instance holds %s but didn't answer", lock_path)
-        return 0
+            return 0
 
+    settings = Settings.load()      # once no other copy can be writing them
+    app = make_application(sys.argv, theme_mode=settings.theme)
     window = MainWindow(settings)
     server = _listen_for_other_launches(sock_path, window)  # noqa: F841 - parented
     received = _install_signal_handlers(app, window)
     window.show()
+    if settings.load_problem:
+        _say_load_problem(window, settings.load_problem)
     code = app.exec()
 
     # Drop the window while the QApplication is still alive.  PySide6 tears the
@@ -334,7 +400,8 @@ def main(argv: list[str] | None = None) -> int:
     # as it goes, which segfaults if a widget is still referenced by then.
     window.deleteLater()
     del window
-    os.close(lock_fd)
+    for fd in locks:
+        os.close(fd)
     return 128 + received[0] if received[0] else code
 
 

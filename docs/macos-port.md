@@ -9,13 +9,16 @@ The [review handoff](review.md#resume-here) tracks the current revision.
 ## Build the archive
 
 Run from a clean checkout. The builder assembles a standalone CPython,
-arm64 wheels, the app, Breeze icons and Homebrew lftp with its libraries.
-[build.py](../packaging/macos/build.py) records the versions and targets.
+arm64 wheels, the app and its Breeze icons from the current commit, and
+Homebrew lftp with its libraries. [build.py](../packaging/macos/build.py)
+sets the targets and the main versions.
+[pins.json](../packaging/macos/pins.json) lists every download with its
+version and sha256.
 
 | Build host | Tools | Result |
 | --- | --- | --- |
-| Apple Silicon | Python with pip and PySide6, Xcode Command Line Tools, codesign and ditto | Ad-hoc signature on the complete bundle, verified with codesign |
-| Linux | Python with pip and PySide6, LLVM tools including llvm-lipo, llvm-otool and llvm-install-name-tool | Individual Mach-O signatures only. Native execution still needs a Mac. |
+| Apple Silicon | Python 3.14 with pip and PySide6, git, Xcode Command Line Tools, codesign and ditto | Ad-hoc signature on the complete bundle, verified with codesign |
+| Linux | Python 3.14 with pip and PySide6, git, LLVM tools including llvm-lipo, llvm-otool and llvm-install-name-tool | Individual Mach-O signatures only. Native execution still needs a Mac. |
 
 ```bash
 python3 packaging/macos/build.py
@@ -23,11 +26,24 @@ python3 tests/check_package.py "packaging/macos/dist/FTPtus-$(python3 -c 'import
 ```
 
 The first build downloads dependencies. Use `--fetch-only` to populate
-`packaging/macos/cache/` or `--offline` to reuse a complete cache. The
-builder replaces `packaging/macos/build/FTPtus.app` and the matching zip in
+`packaging/macos/cache/` or `--offline` to reuse a complete cache. Every
+build checks each file against its pin, cached files included, and bundles
+only the pinned ones. The builder replaces `packaging/macos/build/FTPtus.app` and the matching zip in
 `packaging/macos/dist/`. Quit any old instance with ⌘Q before launching.
 Use the zip unpacked into a fresh folder to check the delivered app.
 Neither build is notarized or signed by Apple.
+
+**Changing a dependency.** Edit `PY_RELEASE`, `PY_VERSION` or `WHEELS` in
+`build.py` if needed, then run the command below. It asks PyPI, GitHub and
+Homebrew for the current files and rewrites `pins.json`, which can also move
+lftp and the packages the wheels need. A pin records what the publisher
+offered that day. It doesn't show that the file is trustworthy, so review the
+difference before committing it.
+
+```bash
+python3 packaging/macos/build.py --update-pins
+git diff packaging/macos/pins.json
+```
 
 ## Native checks
 

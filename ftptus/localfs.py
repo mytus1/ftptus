@@ -90,9 +90,9 @@ def file_url(path: str) -> bytes:
 
 # ---- paths -------------------------------------------------------------------
 def normalize(path: str) -> str:
-    """'/a/b/' -> '/a/b', '/a/../c' -> '/c'; '' stays ''."""
-    path = (path or "").strip() if isinstance(path, str) else ""
-    if not path:
+    """'/a/b/' -> '/a/b', '/a/../c' -> '/c'; '' stays ''.  Spaces at the
+    ends stay: "Movies " and "Movies" are two folders."""
+    if not path or not isinstance(path, str):
         return ""
     out = os.path.normpath(path)
     if out.startswith("//"):
@@ -130,12 +130,23 @@ def crumbs(path: str) -> list[tuple[str, str]]:
     return out
 
 
-def resolve_typed(text: str, current: str, home: str = "") -> str:
+def resolve_typed(text: str, current: str, home: str = "",
+                  isdir: Callable[[str], bool] | None = None) -> str:
     """What someone typed or pasted in the location box, as an absolute path:
-    '/a/b', 'sub/folder' (from the folder open now), '~/Music', 'file:///…'."""
-    text = (text or "").strip()
+    '/a/b', 'sub/folder' (from the folder open now), '~/Music', 'file:///…'.
+    Spaces around it are taken for a slip, unless `isdir` finds a folder that
+    is named with them."""
+    typed, text = text or "", (text or "").strip()
     if not text:
         return ""
+    if isdir is not None and typed != text:
+        exact = _absolute(typed, current, home)
+        if isdir(exact):
+            return exact
+    return _absolute(text, current, home)
+
+
+def _absolute(text: str, current: str, home: str) -> str:
     if text.lower().startswith("file://"):
         raw = unquote_to_bytes(urlsplit(text).path)
         text = os.fsdecode(raw) or "/"
@@ -625,7 +636,7 @@ def _mac_volume(target: str) -> bool:
     if sys.platform != "darwin":
         return False
     from .macos.mounts import is_volume
-    return is_volume(target)
+    return is_volume(target, mounted=True)
 
 
 def drive_places(mounts: Iterable, user: str = "", home: str = "") -> list[tuple[str, str, str]]:
@@ -872,16 +883,42 @@ def _renameat2():
     return _RENAMEAT2 or None
 
 
+# The same on macOS: renamex_np(from, to, RENAME_EXCL).
+_RENAMEX_NP = None
+_RENAME_EXCL = 0x4
+
+
+def _renamex_np():
+    global _RENAMEX_NP
+    if _RENAMEX_NP is None:
+        fn = False
+        if sys.platform == "darwin":
+            try:
+                import ctypes
+                libc = ctypes.CDLL(None, use_errno=True)
+                fn = libc.renamex_np
+                fn.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+                fn.restype = ctypes.c_int
+            except (OSError, AttributeError):
+                fn = False
+        _RENAMEX_NP = fn
+    return _RENAMEX_NP or None
+
+
 def rename_noreplace(src: str, dst: str) -> None:
     """Rename `src` to `dst`, never replacing anything already at `dst`
     (FileExistsError).  Links are renamed themselves, never followed."""
-    fn = _renameat2()
-    if fn is not None:
+    call, args = _renameat2(), (_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dst),
+                                _RENAME_NOREPLACE)
+    if call is None:
+        call, args = _renamex_np(), (os.fsencode(src), os.fsencode(dst), _RENAME_EXCL)
+    if call is not None:
         import ctypes
-        if fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dst), _RENAME_NOREPLACE) == 0:
+        if call(*args) == 0:
             return
         err = ctypes.get_errno()
-        # Filesystems without it (some FUSE drives) say EINVAL: check, then rename.
+        # Filesystems without it (some FUSE drives; FAT and shares on a Mac)
+        # say EINVAL or ENOTSUP: check, then rename.
         if err not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP,
                        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP)):
             raise OSError(err, os.strerror(err), src, None, dst)
@@ -1120,8 +1157,12 @@ class LocalBackend:
             user = getpass.getuser()
         except (OSError, KeyError):
             user = ""
+        # A drive that isn't answering has no free space to show, and mustn't
+        # keep the rest of the menu waiting.
         return build_places(home, str(default_downloads_dir()), desktop, documents, recent,
-                            fsinfo.mounts(), user, free=fsinfo.free_bytes)
+                            fsinfo.mounts(), user, isdir=fsinfo.is_folder,
+                            free=lambda path: None if fsinfo.not_answering(path)
+                            else fsinfo.free_bytes(path))
 
     def watch_path(self, path: str) -> str:
         """The folder on disk to watch for changes when `path` is open."""

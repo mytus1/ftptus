@@ -5,7 +5,7 @@
                        automatic (key first, password only if needed); the
                        "Always use my password" choice lives under Advanced.
     TrustServerDialog  The one-time "is this really the server?" check: one
-                       fingerprint, with "Show all".  Replaces HostKeyDialog.
+                       fingerprint.  Replaces HostKeyDialog.
     PasswordPrompt     Asks for the server password, optionally saying why
                        and what went wrong.  Replaces PasswordDialog.
     KeyTipDialog       A gentle, optional tip from password to SSH key, with
@@ -208,9 +208,6 @@ class _CopyButton(_TintedButton):
         self._reset.setInterval(1600)
         self._reset.timeout.connect(self._restore)
         self.clicked.connect(self._copy)
-
-    def set_text_to_copy(self, text: str) -> None:
-        self._payload = text
 
     def _copy(self) -> None:
         QGuiApplication.clipboard().setText(self._payload)
@@ -714,9 +711,21 @@ def _to_port(value, fallback=DEFAULT_PORT) -> int:
 def _split_address(text: str) -> tuple[str, str, str, str]:
     """Split a server address, keeping a pasted start folder and IPv6 brackets.
     Discard embedded passwords. Sign-in has a separate masked field.
+
+    A password can hold an unescaped "/", "?", "#" or "@", and then where it
+    ends is a guess.  "user:pass/word@host" can only be read one way; anything
+    else like it comes back whole, as an address that isn't valid, so no
+    piece of a password ends up in a field that is saved.
     """
     text = text.strip()
     text = re.sub(r"^[a-z][a-z0-9+.-]*://", "", text, flags=re.I)
+    start = re.split(r"[/?#]", text, maxsplit=1)[0]
+    if "@" in text[len(start):] and ":" in re.sub(r"\[[^]]*\]", "", start) \
+            and not start.startswith("[") and not is_valid_host(start):
+        user, _, rest = text.partition(":")
+        if text.count("@") > 1 or re.fullmatch(r"[^:]*:[0-9]*", start):
+            return text, "", "", ""
+        text = f"{user}@{rest.partition('@')[2]}"
     text = re.split(r"[?#]", text, maxsplit=1)[0]
     text, slash, folder = text.partition("/")
     user = ""
@@ -1126,7 +1135,7 @@ class SetupWizard(_FriendlyDialog):
         if wanted and wanted != self.protocol():
             self.set_protocol(wanted)
         host, user, port, folder = _split_address(self.address.text())
-        if wanted and folder and not self.folder_field.text():
+        if wanted and folder and is_valid_host(host) and not self.folder_field.text():
             self.folder.setText(unquote(folder))
             self.set_advanced_open(True)
         if host != self.address.text():
@@ -1336,7 +1345,7 @@ class TrustCertificateDialog(_FriendlyDialog):
 # ===========================================================================
 # TrustServerDialog
 # ===========================================================================
-_FINGERPRINT = re.compile(r"^\s*\d+\s+(\S+)\s+.*?\(([\w-]+)\)\s*$")
+_FINGERPRINT = re.compile(r"^\s*(?:\d+\s+)?(\S+)\s+.*?\(([\w-]+)\)\s*$")
 
 
 def _fingerprint_rows(text: str) -> list[tuple[str, str]]:
@@ -1354,9 +1363,9 @@ def _fingerprint_rows(text: str) -> list[tuple[str, str]]:
 class TrustServerDialog(_FriendlyDialog):
     """'First time connecting to this server' — the one-time identity check.
 
-    Shows one fingerprint (ED25519 when there is one) with "Show all" for the
-    rest; Copy copies what is shown.  Replaces HostKeyDialog (same
-    arguments).  Accepted = trust it.
+    Shows the fingerprint of the one key that will be saved (hostkey.scan);
+    Copy copies it.  Whatever is passed is shown, never hidden: what the
+    person can't see they can't have checked.  Accepted = trust it.
     """
 
     def __init__(self, host: str, port: int, fingerprints: str,
@@ -1375,18 +1384,13 @@ class TrustServerDialog(_FriendlyDialog):
         rows = _fingerprint_rows(fingerprints)
         if not rows:
             rows = [("", "Not available")]
-        first = next((i for i, (kind, _v) in enumerate(rows) if kind == "ED25519"), 0)
-        self._rows = [rows[first]] + [r for i, r in enumerate(rows) if i != first]
+        shown = "\n".join(f"{kind} {value}" if kind else value for kind, value in rows)
 
-        self.well_title = label("", "strong")
-        self.show_all = _LinkButton("Show all")
-        self.show_all.clicked.connect(self._toggle_all)
-        self.show_all.setVisible(len(self._rows) > 1)
-        self.copy_button = _CopyButton("", "fingerprint")
+        self.well_title = label("The server's fingerprint — a code unique to it", "strong")
+        self.copy_button = _CopyButton(shown, "fingerprint")
         top = QHBoxLayout()
         top.setSpacing(S)
         top.addWidget(self.well_title, 1)
-        top.addWidget(self.show_all, 0, Qt.AlignVCenter)
         top.addWidget(self.copy_button, 0, Qt.AlignVCenter)
 
         self.well = QFrame()
@@ -1396,8 +1400,7 @@ class TrustServerDialog(_FriendlyDialog):
         grid.setHorizontalSpacing(L)
         grid.setVerticalSpacing(S)
         mono = _mono_font()
-        self._extra: list[QWidget] = []
-        for i, (kind, value) in enumerate(self._rows):
+        for i, (kind, value) in enumerate(rows):
             kind_lab = label(kind, "caption", role="muted")
             value_lab = QLabel()
             value_lab.setTextFormat(Qt.PlainText)       # what the server sent, as is
@@ -1406,10 +1409,9 @@ class TrustServerDialog(_FriendlyDialog):
             value_lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
             grid.addWidget(kind_lab, i, 0, Qt.AlignVCenter)
             grid.addWidget(value_lab, i, 1, Qt.AlignVCenter)
-            if i:
-                self._extra += [kind_lab, value_lab]
         grid.setColumnStretch(1, 1)
         self.well.setAccessibleName("Fingerprint")
+        self.well.setAccessibleDescription(shown)
 
         box = QVBoxLayout()
         box.setSpacing(S)
@@ -1432,41 +1434,7 @@ class TrustServerDialog(_FriendlyDialog):
         self.trust_button.setAutoDefault(False)
         self.cancel_button.setAutoDefault(True)
         self.cancel_button.setDefault(True)
-
-        self._all_shown = True
-        self.set_show_all(False)
         self.cancel_button.setFocus(Qt.OtherFocusReason)
-
-    def _toggle_all(self, *_args) -> None:
-        self.set_show_all(not self._all_shown)
-
-    def shown_fingerprints(self) -> str:
-        """What the well shows now — and what Copy puts on the clipboard."""
-        rows = self._rows if self._all_shown else self._rows[:1]
-        return "\n".join(f"{kind} {value}" if kind else value for kind, value in rows)
-
-    def set_show_all(self, on: bool) -> None:
-        on = bool(on) and len(self._rows) > 1
-        if on == self._all_shown:
-            return
-        self._all_shown = on
-        for w in self._extra:
-            w.setVisible(on)
-        others = len(self._rows) - 1
-        self.show_all.setText("Show less" if on else "Show all")
-        self.show_all.setToolTip(
-            "Show only the main fingerprint" if on else
-            f"Show the other {others} fingerprint{'s' if others != 1 else ''} too")
-        self.show_all.setAccessibleName(
-            "Show only the main fingerprint" if on else "Show all fingerprints")
-        self.well_title.setText("The server's fingerprints — codes unique to it" if on
-                                else "The server's fingerprint — a code unique to it")
-        shown = self.shown_fingerprints()
-        self.copy_button.set_text_to_copy(shown)
-        self.copy_button.setToolTip("Copy fingerprints" if on else "Copy fingerprint")
-        self.well.setAccessibleDescription(shown)
-        if self.isVisible():
-            QTimer.singleShot(0, self, self._refit)
 
 
 # ===========================================================================

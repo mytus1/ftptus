@@ -44,7 +44,7 @@ from _harness import (DOWNLOADS, HOME, ROOT, SANDBOX, MappedLocalBackend, fake_j
 
 app = make_app("dark")
 install_fakes()
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl  # noqa: E402
+from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, Qt, QTimer, QUrl  # noqa: E402
 from PySide6.QtGui import QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
@@ -631,11 +631,11 @@ def connection_checks() -> None:
     check("a direct call of a slot is never dropped", w._sizes.get(f"{ROOT}/direct") == 5)
 
     # another server: everything of the old one goes, the password first
-    class FakeWizard:
+    class FakeWizard(QObject):
         Accepted = 1
 
         def __init__(self, settings, parent=None, first_run=False):
-            pass
+            super().__init__()
 
         def exec(self):
             return 1
@@ -667,6 +667,7 @@ def connection_checks() -> None:
           w.browser.current_path() == shown_before and w.browser.tree.item_for(ROOT) is None)
     w.backend._remember(fake_listing("/"))
     w.backend._root_path, w.backend._ready = "/", True
+    w._news.start()                                  # _begin_connect is stood in for above
     w.backend.connected.emit("Signed in with a password")
     check("the new connection's news is taken", w.browser.current_path() == "/")
     check("the header names FTP plainly", w.header.protocol.text() == "FTP, not encrypted")
@@ -964,10 +965,11 @@ def banner_checks() -> None:
     pump(0.3)
     opened = []
 
-    class FakeWizard:
+    class FakeWizard(QObject):
         Accepted = 1
 
         def __init__(self, settings, parent=None, first_run=False):
+            super().__init__()
             opened.append(first_run)
 
         def exec(self):

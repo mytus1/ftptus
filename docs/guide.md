@@ -48,7 +48,7 @@ branch. To work on the reviewed changes, use the
 [development checkout](review.md#resume-here) instead.
 
 ```bash
-sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel namcap
+sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel python-pyftpdlib python-pyopenssl namcap
 ```
 
 ```bash
@@ -142,9 +142,9 @@ installing the package, or the launcher keeps starting the checkout.
 
 3. **Checking it's the right server.**
    - **SFTP:** the first time, you're asked to confirm it's really the
-     server, with its fingerprint shown. Confirming adds the server's keys
-     to `~/.ssh/known_hosts`, which every later connection is checked
-     against.
+     server, with its fingerprint shown. Confirming adds that one key to
+     `~/.ssh/known_hosts`, which every later connection is checked against.
+     A name whose key was only known by its IP address is asked about too.
    - **FTPS:** a certificate is accepted without a question only when a
      certificate authority vouches for it and it is issued for the server's
      name. Any other (self-signed, expired, or issued for another name) is
@@ -257,7 +257,11 @@ drag them onto "This computer". They go into the folder open on the left.
 - If something won't fit, the bar says so in plain words before you start.
 - **Nothing on your computer is ever overwritten.** If the name is taken,
   the download is saved as "Name (2)", and Transfers and Details show the
-  name it was saved as.
+  name it was saved as. This is checked again when a download starts or is
+  tried again. On a drive that ignores capitals or accents, "movie.mkv" is
+  saved as "movie (2).mkv" beside "Movie.mkv".
+- **A finished item can be downloaded again.** If its copy is still in the
+  folder, the new one is saved as "Name (2)".
 
 ### Uploading
 
@@ -271,6 +275,8 @@ If a name is already on the server, the app asks once per name:
 **Do the same for the other N** when several clash. For a folder, Replace
 means "upload into it, replacing files with the same names"; nothing else
 in it is touched. Nothing on the server is replaced without this question.
+If two uploads into the same folder have the same name, the second goes up
+as "Name (2)" and the app says so.
 
 ### Managing files
 
@@ -331,6 +337,7 @@ files shows the first 20,000. A folder you upload has no file rows.
 | Waiting to start | Waiting, before its place in line is known |
 | Waiting · starts at 23:00, Waiting · starts tomorrow at 07:30 | Waits for the time set with **Start later…** |
 | Waiting for Backup to be plugged in | The drive it goes to (or an upload comes from) isn't plugged in (here, a drive named "Backup") |
+| Waiting for Backup to answer | The drive or network share is mounted but isn't responding |
 | Waiting for a connection to sftp.example.com | It belongs to another saved server |
 | Waiting for you to sign in to sftp.example.com | It needs the password for this server |
 | Waiting for the stopped move to finish | Its move to a drive was stopped and is still finishing the piece it was copying |
@@ -412,11 +419,19 @@ suggests choosing another one.
   within about a minute.
 - **The drive is unplugged:** transfers that use it wait ("Waiting for
   Backup to be plugged in") instead of failing.
+- **A drive or network share stops responding:** its transfers wait ("Waiting
+  for Backup to answer") and the window keeps working. A share that takes
+  more than half a second to wake up can briefly show as not answering.
+- **The sign-in fails for a transfer of another saved server:** Details
+  offers **Switch server**. **Enter password** is only shown for the server
+  in use.
 - **A name the drive can't store:** a Mac's drive refuses names that aren't
   valid UTF-8. Inside a downloaded folder, such a file is left out, the rest
   of the folder still arrives, and the transfer ends as Downloaded. Details
   names the files left out (the first three, then "and N more") so you can
   rename them on the server and download them again.
+- **Characters a drive can't store**, such as `:` on exFAT: they become `_`
+  when the download is moved to the drive, and Details lists the new names.
 - **Names that differ only in capitals** ("report.pdf" and "Report.pdf"):
   some drives store those as one name. See [Capitals in
   names](#capitals-in-names).
@@ -431,6 +446,12 @@ has gone.
 
 Only one copy of the app runs at a time: starting it again brings the
 existing window forward.
+
+If the saved settings are damaged, the app keeps the file as it was
+(`settings.json.bad`, then `.bad-2` and so on) and tells you when it starts.
+If the file can't be read at all, the app leaves it alone and doesn't save
+changes until it can. If the app can't write to its own folders, it says
+which one and doesn't start.
 
 ## External drives and network shares
 
@@ -749,6 +770,12 @@ Notes on the choices:
   also keeps a copy of the last good progress file (in
   `~/.cache/ftptus/resume/`), because lftp briefly replaces it with a
   placeholder whenever a download resumes.
+* **Only the same file is continued.** Before a download carries on, the item
+  is listed on the server. If its size or time has changed, or the partial
+  copy may have holes the drive can't report, it starts again from zero. If
+  you put a file or folder of your own where the partial download was, the
+  download takes a "Name (2)" name. Files *inside* a partly downloaded folder
+  aren't tracked one by one: if you edit one there, resuming can replace it.
 * **lftp never outlives the app.** It runs in its own process group (Pause and
   Quit stop lftp and every `ssh` it opened in one go) under
   `setpriv --pdeathsig TERM`, so it stops even if the app is killed.
@@ -773,8 +800,13 @@ that's open (or the one you drop it on). The connection lines are the same as
 a download's; then:
 
 ```
+set cache:enable yes
+set cache:expire 1h
+cd "/srv/files" && cls -a > /dev/null || exit 1
 find -d 0 "/srv/files/report.pdf" && exit 7
-echo "ftptus-upload:" "sending"
+glob -a --exist "report.pd[f]" && exit 7
+glob -a --not-exist "report.pd[f]" || exit 1
+echo "ftptus-upload:" "started" "<code for this version of the file>"
 put "/home/user/report.pdf" -o "/srv/files/report.pdf" && echo "ftptus-upload:" "sent" && du -b "/srv/files/report.pdf"
 ```
 
@@ -787,7 +819,14 @@ put "/home/user/report.pdf" -o "/srv/files/report.pdf" && echo "ftptus-upload:" 
   existing one (`mirror -R`), replacing files with the same names and leaving
   everything else there alone.
 * **Resuming** continues a file with `put -c` and a folder with `mirror -R -c`,
-  but only on a target the upload created itself.
+  but only on a target the upload created itself, and only if the file or
+  folder on this computer hasn't changed since (its sizes and times are
+  compared). Otherwise a file is sent again from the start.
+* **The server has to say the name is free.** A file upload first lists the
+  folder it goes into, and stops if that fails. No answer is never taken as
+  "nothing is there". FTP has no way to create a file only if it is new, so
+  something that appears between that check and the upload can still be
+  replaced.
 * **Checked on arrival.** After a file is sent, its size on the server is
   checked (`du -b`), and the rest is sent again if it came up short; a folder
   gets a second `mirror -R -c` pass. The two `echo` lines mark when the
@@ -936,8 +975,10 @@ and uploads ask before replacing anything on the server.
   address can, and a user name only letters, digits and `. _ @ + -`, so a
   crafted value can't smuggle commands into lftp.
 * SFTP host keys are checked strictly against `~/.ssh/known_hosts`, by the
-  server pane and by every lftp transfer. Confirming a new server adds its
-  key there.
+  server pane and by every lftp transfer. Confirming a new server adds the
+  one key you were shown. A key saved only for an IP address doesn't count
+  for a name, as with `ssh`. The server pane never forwards your SSH agent
+  or X11 display, whatever `~/.ssh/config` says.
 * FTPS checks the certificate before the user name and password are sent, and
   never falls back to plain FTP if the server doesn't offer TLS. File data is
   encrypted too (`PROT P`), reusing the control connection's TLS session as
@@ -977,7 +1018,8 @@ instead. FTP and FTPS never run commands.
 | `~/.config/ftptus/instance.lock` | Keeps to one running copy (with `ftptus.sock` in `$XDG_RUNTIME_DIR`) |
 | `~/.local/state/ftptus/queue.json` | The transfers list, so it survives a restart |
 | `~/.local/state/ftptus/logs/<transfer>.log` | Each transfer's lftp output (Details › Technical log) |
-| `*.bad` next to either file | A damaged settings or list file, kept for you to look at |
+| `~/.local/state/ftptus/instance.lock` | Keeps two copies from using the same transfers list |
+| `*.bad` next to either file | A damaged settings or list file, kept for you to look at (settings also `*.bad-2` and so on) |
 | `~/.cache/ftptus/staging/` | The default preparation folder |
 | `~/.cache/ftptus/resume/` | Copies of lftp's progress files, so a download resumes where it stopped |
 | `~/.ssh/known_hosts` | Not the app's own: SFTP server keys you confirmed are added here |

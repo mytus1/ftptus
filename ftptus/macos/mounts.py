@@ -43,12 +43,14 @@ def mount_table() -> list[tuple[str, str, str]]:
             for p in parts if p.mountpoint and os.path.isabs(p.mountpoint)]
 
 
-def is_volume(path: str) -> bool:
-    """A drive at /Volumes/<name> that is not the boot volume."""
+def is_volume(path: str, mounted: bool = False) -> bool:
+    """A drive at /Volumes/<name> that is not the boot volume.  `mounted`: it
+    is in the mount table, so it can't be the boot volume's link to "/", and
+    isn't looked at (a share that isn't answering would never return)."""
     name = path[len(VOLUMES):].strip("/") if path.startswith(VOLUMES) else ""
     if not name or "/" in name:
         return False
-    return os.path.realpath(path) != "/"
+    return mounted or os.path.realpath(path) != "/"
 
 
 def drive_root(parts: tuple[str, ...]) -> str | None:

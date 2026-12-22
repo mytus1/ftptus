@@ -95,6 +95,7 @@ class LoadTest(unittest.TestCase):
                 s.save()                                  # the next save starts afresh...
                 self.assertEqual(bad.read_text(encoding="utf-8"), text)   # ...and keeps it
                 self.file.unlink()
+                bad.unlink()          # a later bad file never takes its place (test_review_local)
 
     def test_window_still_gets_usable_types_from_a_hostile_file(self):
         hostile = {f.name: None for f in config.fields(Settings)}

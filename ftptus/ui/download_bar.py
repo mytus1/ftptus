@@ -602,7 +602,8 @@ class DestinationPicker(QWidget):
         self._describe = describer or (lambda path: places.describe(path))
         self._dest = ""
         self._place = None
-        self._missing = ""
+        self._missing = ""                       # the drive's name when it can't be used...
+        self._silent = False                     # ...because it isn't answering
         self._recent: list[str] = []
         self._required: int | None = None
         self._at_least = False
@@ -708,8 +709,9 @@ class DestinationPicker(QWidget):
         return self._problem
 
     def problem_kind(self) -> str:
-        """'' (fits), 'choose' (no folder yet), 'missing' (drive not plugged in),
-        'destination' (drive too full) or 'staging' (preparation folder too full)."""
+        """'' (fits), 'choose' (no folder yet), 'missing' (drive not plugged in,
+        or not answering), 'destination' (drive too full) or 'staging'
+        (preparation folder too full)."""
         return self._problem_kind
 
     def place(self):
@@ -730,12 +732,14 @@ class DestinationPicker(QWidget):
                 log.exception("Couldn't describe %s", self._dest)
                 self._place = None
             try:
-                self._missing = places.missing_drive(self._dest)
+                silent = places.not_answering(self._dest)
+                self._silent = bool(silent)
+                self._missing = silent or places.missing_drive(self._dest)
             except Exception:  # noqa: BLE001
                 log.exception("Couldn't check whether %s is plugged in", self._dest)
-                self._missing = ""
+                self._missing, self._silent = "", False
         else:
-            self._place, self._missing = None, ""
+            self._place, self._missing, self._silent = None, "", False
         self._refresh_staging()
         self._evaluate()
 
@@ -782,7 +786,9 @@ class DestinationPicker(QWidget):
         if not self._dest or place is None:
             problem, kind = "Choose where to save your downloads first.", "choose"
         elif self._missing:
-            problem = (f"{self._missing} isn't plugged in right now. "
+            problem = (f"{self._missing} isn't answering right now. Check that it's "
+                       "connected, or choose another folder." if self._silent else
+                       f"{self._missing} isn't plugged in right now. "
                        f"Plug it in, or choose another folder.")
             kind = "missing"
         elif self._required:
@@ -826,7 +832,8 @@ class DestinationPicker(QWidget):
             b.setToolTip("Choose where to save your downloads")
             b.setAccessibleName("Save to: no folder chosen yet")
         else:
-            free = ("not available" if self._missing
+            free = ("not answering" if self._silent
+                    else "not available" if self._missing
                     else f"{friendly_size(place.free)} free" if fsinfo.free_known(place.free)
                     else f"via this computer, {friendly_size(prep_free)} free"
                     if prep_free is not None
@@ -868,7 +875,9 @@ class DestinationPicker(QWidget):
         current = _norm(self._dest)
         known = self._known()
         for place in known:
-            free = f"{friendly_size(place.free)} free" if fsinfo.free_known(place.free) else ""
+            free = ("not answering" if not getattr(place, "answers", True)
+                    else f"{friendly_size(place.free)} free" if fsinfo.free_known(place.free)
+                    else "")
             title = place.title.replace("&", "&&")     # '&' as is, not a shortcut
             act = QAction(place_icon(place), f"{title}\t{free}" if free else title, menu)
             act.setCheckable(True)

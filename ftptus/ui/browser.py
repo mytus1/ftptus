@@ -55,7 +55,7 @@ from .theme import (
 )
 from .widgets import (
     OWN_HIGHLIGHT, Card, IconButton, SecondaryButton, Spinner, Splitter, icon, label,
-    plain_tooltip,
+    let_go, plain_tooltip,
 )
 
 __all__ = ["BrowserPanel", "FileList", "FolderTree", "REMOTE_ENTRIES_MIME"]
@@ -1160,7 +1160,7 @@ class FileList(QTreeView):
         act.setEnabled(not self._auto_fit)
         act.triggered.connect(self.fit_columns_to_window)
         menu.exec(self.header().mapToGlobal(pos))
-        menu.deleteLater()
+        let_go(menu)
 
     def column_state(self) -> str:
         """Column widths and sort order, to remember between runs."""
@@ -4606,7 +4606,7 @@ class BrowserPanel(QWidget):
     def _popup(self, menu: QMenu, where: QPoint) -> None:
         """Show a menu and let it go (a separate step, so tests can stand in)."""
         menu.exec(where)
-        menu.deleteLater()
+        let_go(menu)
 
     def _measure(self, paths: list[str]) -> None:
         self._model.set_measuring(paths, True)

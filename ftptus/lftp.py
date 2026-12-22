@@ -340,7 +340,7 @@ def _pin_line(fingerprint: str) -> str:
     though nothing vouches for it.  It covers every verification failure for
     exactly that certificate, the host name check and expiry included
     (measured), and nothing else: another certificate is still refused."""
-    if not _FINGERPRINT.match(fingerprint):
+    if not _FINGERPRINT.fullmatch(fingerprint):
         raise ScriptError("The saved certificate for this server can't be used.")
     return f"set {quote('ssl:verify-certificate/' + fingerprint)} no"
 
@@ -476,10 +476,11 @@ def build_script(
     fetched to its new name first (clash_plan).  Without clashes the script
     is exactly what it always was.
 
-    `contents_path` (folders only): a file of the app's own that the folder's
-    `find -l` listing is written to before the download starts, on the same
-    connection, so the Transfers list can show each file in it.  A listing
-    that fails doesn't stop the download.
+    `contents_path`: a file of the app's own that the item's `find -l`
+    listing is written to before the download starts, on the same connection:
+    the Transfers list shows each file of a folder from it, and a later
+    attempt sees whether what is on the server has changed since
+    (parse_states).  A listing that fails doesn't stop the download.
     """
     port = _check_connection(protocol, host, user, port, password)
     if not is_safe_remote_path(remote_path) or not is_safe_remote_name(local_name):
@@ -496,10 +497,17 @@ def build_script(
 
     # No trailing slash: the target *is* the payload, not a folder to put it in.
     target = posixpath.join(local_dir, local_name)
-    if is_dir and contents_path:
+    if contents_path:
         if not os.path.isabs(contents_path):
             raise ScriptError("The folder listing's file name can't be used safely.")
-        lines.append(f"find -l {quote(remote_path)} > {quote(contents_path)} || echo -n")
+        listing = f"find -l {quote(remote_path)} > {quote(contents_path)} || echo -n"
+        if is_dir:
+            lines.append(listing)
+        else:
+            # A server that doesn't answer is waited for by the download
+            # itself, not twice over.
+            retries = [ln for ln in lines if ln.startswith("set net:max-retries ")]
+            lines += ["set net:max-retries 2", listing, *retries[-1:]]
     if is_dir:
         # Links on the server are not recreated here (they could point
         # anywhere on this computer), and remote permission bits are ignored.
@@ -671,10 +679,20 @@ def list_script_for_log(**kwargs) -> str:
     return redact(build_list_script(**kwargs))
 
 
+_LISTED_TIME = re.compile(r"\d{4}-\d\d-\d\d(?: \d\d:\d\d(?::\d\d)?)?")
+
+
+def _size_and_time(fields: str) -> tuple[int, str]:
+    """The size (-1) and time ("") in a `find -l` line's text before its path."""
+    size = next((int(f) for f in fields.split()[1:] if f.isdigit()), -1)
+    times = _LISTED_TIME.findall(fields)
+    return size, times[-1] if times else ""
+
+
 def _long_entries(lines, remote_path: str):
     """`find -l` lines (build_list_script's, or a download's own listing) as
     (path below `remote_path` as a tuple of names, kind "d" "l" or "-",
-    size or -1 when the server didn't say).
+    size or -1 when the server didn't say, time or "").
 
     A line that isn't below `remote_path` is skipped: the folder's own, and
     the pieces of a name with a line break in it (SFTP allows one), of which
@@ -686,10 +704,11 @@ def _long_entries(lines, remote_path: str):
     for line in lines:
         line = line.rstrip("\n")
         if line.startswith(prefix):             # plain `find`: the path alone
-            fields, rel = ["-"], line[len(prefix):]
+            before, fields, rel = "-", ["-"], line[len(prefix):]
         else:
             at = line.find(" " + prefix)
-            fields = line[:at].split() if at > 0 else []
+            before = line[:at] if at > 0 else ""
+            fields = before.split()
             if not fields:
                 continue
             rel = line[at + 1 + len(prefix):]
@@ -701,15 +720,14 @@ def _long_entries(lines, remote_path: str):
         parts = tuple(rel.split("/"))
         if not rel or any(part in ("", ".", "..") for part in parts):
             continue
-        size = next((int(f) for f in fields[1:] if f.isdigit()), -1)
-        yield parts, kind, size
+        yield parts, kind, *_size_and_time(before)
 
 
 def parse_listing(lines, remote_path: str) -> list[tuple[tuple[str, ...], bool]]:
     """build_list_script's output (its lines, decoded with surrogateescape)
     as (path below `remote_path` as a tuple of names, is it a folder) pairs.
     Links are left out: a download never makes them (mirror --no-symlinks)."""
-    return [(parts, kind == "d") for parts, kind, _size in _long_entries(lines, remote_path)
+    return [(parts, kind == "d") for parts, kind, _size, _time in _long_entries(lines, remote_path)
             if kind != "l"]
 
 
@@ -719,12 +737,26 @@ def parse_contents(lines, remote_path: str, limit: int | None = None) -> list[tu
     didn't say), in the order listed.  Folders and links are left out.  At
     most `limit` of them."""
     found = []
-    for parts, kind, size in _long_entries(lines, remote_path):
+    for parts, kind, size, _time in _long_entries(lines, remote_path):
         if kind == "-":
             found.append(("/".join(parts), size))
             if limit is not None and len(found) >= limit:
                 break
     return found
+
+
+def parse_states(lines, remote_path: str) -> dict[str, tuple[int, str]]:
+    """What a `find -l` listing says about each file: its path below
+    `remote_path` ("" for `remote_path` itself, when that is a file) -> (size
+    or -1, time as listed or "").  Two listings of an unchanged file agree."""
+    lines = list(lines)
+    states = {"/".join(parts): (size, when)
+              for parts, kind, size, when in _long_entries(lines, remote_path) if kind == "-"}
+    for line in lines:
+        line = line.rstrip("\n")
+        if line.endswith(" " + remote_path) and line[:1] == "-":
+            states[""] = _size_and_time(line[:-len(remote_path) - 1])
+    return states
 
 
 # ---- uploads -------------------------------------------------------------------
@@ -748,15 +780,23 @@ def parse_contents(lines, remote_path: str, limit: int | None = None) -> list[tu
 #               and anything else on the server is left alone.
 #   "continue"  A later attempt (Resume, Try again, the app restarted) at a
 #               target that is already this job's own, because an earlier
-#               attempt printed UPLOAD_STARTED_MARK.  A file carries on from
-#               the size it has on the server (`put -c`).  A new folder carries
-#               on file by file and inside the file it was sending
-#               (`mirror -c`).  A replaced folder carries on file by file only:
-#               a half-sent file starts again, so that a file there from before
-#               is never continued as if it were ours.
-#   "restart"   A file that is this job's own but can't be continued (the
-#               server already has as much as this computer, so lftp's `put -c`
-#               refuses): sent again from the start.
+#               attempt printed UPLOAD_STARTED_MARK, for a source that hasn't
+#               changed since.  A file carries on from the size it has on the
+#               server (`put -c`).  A new folder carries on file by file and
+#               inside the file it was sending (`mirror -c`).  A replaced
+#               folder carries on file by file only: a half-sent file starts
+#               again, so that a file there from before is never continued as
+#               if it were ours.
+#   "restart"   This job's own target, but it can't be continued.  A file (it
+#               changed on this computer, or the server already has as much, so
+#               that lftp's `put -c` refuses): deleted and sent again.  A
+#               folder (something in it changed): file by file, never inside one.
+#
+# "find says it isn't there" is no proof: find fails the same way when the
+# server refuses the connection, the link drops or the folder can't be read.
+# So a file's script first makes the server list the folder the file goes in,
+# or stops; lftp keeps that listing for the session, so the `glob` looking
+# for the name in it can't fail for want of a connection.
 #
 # lftp can't split one file's upload into segments, so a single file is sent
 # on one connection; a folder sends `parallel` files at once.
@@ -767,11 +807,14 @@ UPLOAD_MODES = ("new", "replace", "continue", "restart")
 UPLOAD_TAKEN_EXIT = 7
 
 # What an upload script prints once its target on the server is its own (a
-# folder it created, or a file it is about to create).  The script writes it
-# as two words (`echo "ftptus-upload:" "sending"`), so the copy of the script
-# in the job log never contains it: only lftp running the script prints it.
-UPLOAD_STARTED_MARK = "ftptus-upload: sending"
-_ECHO_STARTED = 'echo "ftptus-upload:" "sending"'
+# folder it created, or a file it is about to create where the server says
+# there is none), followed by build_upload_script's `source_mark`, on a line of
+# its own.  (Versions before 1.2 printed "sending", also when the server had
+# never answered: that is no proof, and isn't looked for.)
+UPLOAD_STARTED_MARK = "ftptus-upload: started"
+_STARTED_LINE = re.compile(rb"^ftptus-upload: started(?: ([0-9a-f]{1,64}))?\r?$")
+_ECHO_UNSETTLED = 'echo "ftptus-upload:" "started" "0"'     # a mark no source has
+_SOURCE_MARK = re.compile(r"[0-9a-f]{0,64}")
 # Printed once `put` has succeeded, before the size check: if the file is
 # gone by the time `du` looks (a folder another program watches and empties,
 # such as a program's watch folder), the upload still went through.
@@ -779,6 +822,27 @@ UPLOAD_SENT_MARK = "ftptus-upload: sent"
 _ECHO_SENT = 'echo "ftptus-upload:" "sent"'
 
 UNSAFE_UPLOAD_NAME = "This item's name can't be uploaded safely."
+
+
+def started_mark(lines) -> str | None:
+    """The `source_mark` of the last UPLOAD_STARTED_MARK among `lines` (a job
+    log's, as bytes), or None when lftp never printed one.  Only a whole line
+    counts: the copy of the script and the names in the log never are one."""
+    found = None
+    for line in lines:
+        match = _STARTED_LINE.match(line.rstrip(b"\n"))
+        if match:
+            found = (match.group(1) or b"").decode("ascii")
+    return found
+
+
+def _exact_glob(name: str) -> str:
+    """A pattern for lftp's `glob` that matches exactly `name`: everything
+    escaped, the last character in brackets (without a wildcard lftp would
+    not look at all)."""
+    special = "\\*?[]{}~!^-"
+    chars = ["\\" + ch if ch in special else ch for ch in name]
+    return "".join(chars[:-1]) + f"[{chars[-1]}]"
 
 
 def _clean_remote_path(path: str) -> str:
@@ -803,11 +867,14 @@ def build_upload_script(
     verbose: bool = False,
     protocol: str = "sftp",
     cert_der: bytes | None = None,
+    source_mark: str = "",
 ) -> str:
     """The lftp script for one upload: send the file or folder `local_path`
     on this computer to exactly `remote_path` on the server, in `mode` (one of
     UPLOAD_MODES, described above).  `overwrite` is the job's Replace choice;
-    it only changes how a folder continues.
+    it only changes how a folder continues.  `source_mark` (hex digits)
+    stands for the source as it is now, and is printed with
+    UPLOAD_STARTED_MARK: a later attempt continues only the same source.
 
     The connection settings are the same as a download's (_preamble).  Both
     paths must be absolute, so no name can be read as an option; every one is
@@ -822,7 +889,7 @@ def build_upload_script(
     choice (`--no-perms`).
     """
     port = _check_connection(protocol, host, user, port, password)
-    if mode not in UPLOAD_MODES or (is_dir and mode == "restart"):
+    if mode not in UPLOAD_MODES or not _SOURCE_MARK.fullmatch(source_mark):
         raise ScriptError("This upload can't be started that way.")
     remote_path = _clean_remote_path(remote_path)
     if not is_safe_remote_path(remote_path) or remote_path == "/":
@@ -840,6 +907,9 @@ def build_upload_script(
                       cert_der=cert_der, verbose=verbose,
                       tuning=FTPS_UPLOAD_LINES if protocol in ("ftps", "ftps-implicit") else ())
     local, remote = quote(local_path), quote(remote_path)
+    parent, name = posixpath.split(remote_path)
+    exactly = quote(_exact_glob(name))
+    started = 'echo "ftptus-upload:" "started"' + (f' "{source_mark}"' if source_mark else "")
     taken = f"find -d 0 {remote} && exit {UPLOAD_TAKEN_EXIT}"
     # `find -d 0` looks the exact path up, without wildcards (unlike cls,
     # which would read "[2024]" as a pattern), and fails when it isn't there.
@@ -849,21 +919,29 @@ def build_upload_script(
         # <path>"), which JobManager checks against the file here
         # (uploaded_size): a server that confirms an upload it didn't fully
         # receive is caught instead of reported Done.
-        check = f"{_ECHO_SENT} && du -b {remote}"
+        send = f"put {local} -o {remote} && {_ECHO_SENT} && du -b {remote}"
+        # (Listings are kept, whatever /etc/lftp.conf says: see "no proof".)
+        listed = ("set cache:enable yes", "set cache:expire 1h",
+                  f"cd {quote(parent)} && cls -a > /dev/null || exit 1")
         if mode == "new":
-            lines += [taken, _ECHO_STARTED, f"put {local} -o {remote} && {check}"]
-        elif mode == "replace":
+            lines += [*listed, taken,
+                      f"glob -a --exist {exactly} && exit {UPLOAD_TAKEN_EXIT}",
+                      f"glob -a --not-exist {exactly} || exit 1",
+                      started, send]
+        elif mode == "continue":
+            lines += [send.replace("put ", "put -c ", 1)]
+        else:                                   # replace, or restart (ours)
+            # From here on what is there is a mix, whatever an earlier mark
+            # said, until the next one.
             # rm -f is quiet when there is nothing to delete.  If the old file
             # couldn't be deleted (no permission), `put` still replaces its
             # contents, but the job isn't marked as its own: a later attempt
             # sends it again from the start rather than continue onto
             # whatever is there.
-            lines += [f"rm -f {remote}", f"find -d 0 {remote} || {_ECHO_STARTED}",
-                      f"put {local} -o {remote} && {check}"]
-        elif mode == "continue":
-            lines += [f"put -c {local} -o {remote} && {check}"]
-        else:                                   # restart: ours, from the start
-            lines += [_ECHO_STARTED, f"put {local} -o {remote} && {check}"]
+            lines += [*listed, _ECHO_UNSETTLED, f"rm -f {remote}",
+                      f"find -d 0 {remote} || (recls -a > /dev/null && "
+                      f"glob -a --not-exist {exactly} && {started})",
+                      send]
     else:
         # Every folder upload ends with a second pass that compares sizes
         # and sends whatever didn't fully arrive (the same check as `du` for
@@ -872,18 +950,21 @@ def build_upload_script(
         again = f"{mirror} -c {local} {remote}"
         if mode == "new":
             lines += [taken,
-                      f"mkdir {remote} && {_ECHO_STARTED} && {mirror} -c {local} {remote}"
+                      f"mkdir {remote} && {started} && {mirror} -c {local} {remote}"
                       f" && {again}"]
         elif mode == "replace":
             # --transfer-all: even files that look the same (same size and
             # time) are sent again; --upload-older: a newer file on the server
             # is replaced too.  Neither deletes anything that is only there.
-            lines += [_ECHO_STARTED,
+            lines += [f"cd {quote(parent)} || exit 1", started,
                       f"{mirror} --transfer-all --upload-older {local} {remote} && {again}"]
-        elif overwrite:
-            # Continuing a replaced folder: what was already sent (same size
-            # and time) is skipped; no -c, see above.
-            lines += [f"{mirror} --upload-older {local} {remote} && {again}"]
+        elif overwrite or mode == "restart":
+            # Continuing a replaced folder, or one that changed here: what was
+            # already sent (same size and time) is skipped; no -c, see above.
+            # Only once all of it is there does the mark say so.
+            unsettled = [_ECHO_UNSETTLED] if mode == "restart" else []
+            lines += [*unsettled,
+                      f"{mirror} --upload-older {local} {remote} && {started} && {again}"]
         else:
             lines += [f"{mirror} -c {local} {remote} && {again}"]
     lines.append("quit")

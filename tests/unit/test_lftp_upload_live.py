@@ -37,6 +37,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -391,6 +392,96 @@ class _UploadCases:
         self.assert_ok(restart)
         self.assertEqual(_md5(root / "x.bin"), _md5(_SOURCE / "-dash first.bin"))
 
+    MODES = ((False, "new"), (False, "replace"), (False, "restart"), (True, "new"),
+             (True, "replace"), (True, "restart"))
+
+    def assert_unmarked(self, run: _Run, mode: str) -> None:
+        """No mark, or (a restart: it was the job's before) the one that says
+        never to continue what is there."""
+        self.assertNotEqual(run.code, 0, run.out)
+        self.assertIn(lftp.started_mark(run.out.encode().splitlines()),
+                      (None, "0") if mode == "restart" else (None,), run.out)
+
+    def test_a_server_that_never_answered_leaves_the_target_unowned(self):
+        # "find failed" isn't "the name is free": the mark, which lets the
+        # next attempt continue the file there, only comes with an answer.
+        self.new_target()
+        with socket.socket() as sock:                   # bound, but never listening
+            sock.bind(("127.0.0.1", 0))
+            for is_dir, mode in self.MODES:
+                with self.subTest(is_dir=is_dir, mode=mode):
+                    script = self.script(local=_SOURCE / ("Slow Folder" if is_dir else
+                                                          "-dash first.bin"),
+                                         remote="/x/y", is_dir=is_dir, mode=mode)
+                    script = script.replace(f"-p {self.port} ", f"-p {sock.getsockname()[1]} ")
+                    script = re.sub(r"(?m)^set net:max-retries .*$", "set net:max-retries 1",
+                                    script)
+                    self.assert_unmarked(self.run_lftp(script), mode)
+
+    def test_a_folder_that_cant_be_read_leaves_the_target_unowned(self):
+        for is_dir, mode in self.MODES:
+            if is_dir and mode == "restart":
+                continue                    # makes its folders again
+            with self.subTest(is_dir=is_dir, mode=mode):
+                root = self.new_target()
+                run = self.run_lftp(self.script(
+                    local=_SOURCE / ("Slow Folder" if is_dir else "-dash first.bin"),
+                    remote=self.remote(root, "gone/x"), is_dir=is_dir, mode=mode))
+                self.assert_unmarked(run, mode)
+
+    def test_a_file_download_says_what_the_file_was(self):
+        # Compared at the next attempt: an unchanged file is listed the same.
+        root = self.new_target()
+        there = root / "f [1].bin"
+        there.write_bytes(b"x" * 5000)
+        os.utime(there, (1_700_000_000, 1_700_000_000))
+        seen = []
+        for attempt in range(3):
+            if attempt == 2:
+                os.utime(there, (1_700_003_600, 1_700_003_600))
+            contents = self.tmp / f"{root.name}.contents"
+            run = self.run_lftp(lftp.build_script(
+                host="127.0.0.1", user=self.user, port=self.port, password=self.password,
+                remote_path=self.remote(root, there.name), is_dir=False,
+                local_dir=str(self.tmp), local_name=f"{root.name}-{attempt}", segments=2,
+                parallel=1, protocol=self.protocol, cert_der=self.cert_der,
+                contents_path=str(contents)))
+            self.assert_ok(run)
+            self.assertEqual((self.tmp / f"{root.name}-{attempt}").read_bytes(), b"x" * 5000)
+            seen.append(lftp.parse_states(contents.read_text().splitlines(),
+                                          self.remote(root, there.name)))
+        self.assertEqual(seen[0][""][0], 5000)
+        self.assertTrue(seen[0][""][1])
+        self.assertEqual(seen[0], seen[1])
+        self.assertNotEqual(seen[0], seen[2])
+
+    def test_names_with_wildcards_are_only_themselves(self):
+        root = self.new_target()
+        folder, name = root / "[a]* b", "f [1]*?.bin"
+        folder.mkdir()
+        (folder / "f 1xx.bin").write_bytes(b"theirs")            # what the name would match
+        args = dict(local=_SOURCE / "-dash first.bin", is_dir=False,
+                    remote=self.remote(root, f"[a]* b/{name}"))
+        for mode in ("new", "replace", "restart"):
+            with self.subTest(mode=mode):
+                run = self.run_lftp(self.script(mode=mode, **args))
+                self.assert_ok(run)
+                self.assertEqual(lftp.started_mark(run.out.encode().splitlines()), "")
+                self.assertEqual(_md5(folder / name), _md5(_SOURCE / "-dash first.bin"))
+        taken = self.run_lftp(self.script(mode="new", **args))
+        self.assertEqual(taken.code, lftp.UPLOAD_TAKEN_EXIT, taken.out)
+        self.assertEqual((folder / "f 1xx.bin").read_bytes(), b"theirs")
+
+    def test_restarting_a_folder_replaces_what_changed_whole(self):
+        root = self.new_target()
+        source, there = _SOURCE / "My Show [2024]", root / "Show"
+        (there / "sub folder").mkdir(parents=True)
+        (there / "sub folder" / "plain.txt").write_bytes(b"an older one's beginning")
+        run = self.run_lftp(self.script(local=source, remote=self.remote(root, "Show"),
+                                        is_dir=True, mode="restart"))
+        self.assert_ok(run)
+        self.assertEqual(tree_of(there), tree_of(source))
+
     def test_progress_rises_steadily_to_the_total(self):
         root = self.new_target(slow=True)
         source, target = _SOURCE / "slow file.bin", root / "slow file.bin"
@@ -557,6 +648,16 @@ class FtpUploadLiveTest(_FtpKinds, unittest.TestCase):
         self.assertGreater(max(ahead), 2 * MiB, "lftp never read far ahead; nothing was tested")
         for meter, on_server in run.samples:
             self.assertLessEqual(meter, on_server + 1 * MiB, run.samples)
+
+    def test_a_folder_the_account_may_not_list_leaves_the_target_unowned(self):
+        for mode in ("new", "replace"):
+            with self.subTest(mode=mode):
+                root = self.new_target(perm=WRITE.replace("l", ""))
+                (root / "x.bin").write_bytes(b"theirs")
+                run = self.run_lftp(self.script(local=_SOURCE / "-dash first.bin", is_dir=False,
+                                                remote=self.remote(root, "x.bin"), mode=mode))
+                self.assert_unmarked(run, mode)
+                self.assertEqual((root / "x.bin").read_bytes(), b"theirs")
 
     def test_a_server_that_wont_let_you_write_says_so(self):
         run, _root = self.failure(local=_SOURCE / "-dash first.bin", remote="/x.bin", perm="elr")

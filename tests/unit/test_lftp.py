@@ -428,7 +428,10 @@ def after_open(script: str) -> list[str]:
 
 
 class UploadScriptTest(unittest.TestCase):
-    MARK = 'echo "ftptus-upload:" "sending"'
+    MARK = 'echo "ftptus-upload:" "started" "ab12"'
+    UNSETTLED = 'echo "ftptus-upload:" "started" "0"'
+    LISTED = ["set cache:enable yes", "set cache:expire 1h",
+              'cd "/srv/up" && cls -a > /dev/null || exit 1']
 
     def test_connects_exactly_as_a_download_does(self):
         segment_lines = ("set pget:default-n 16", "set mirror:use-pget-n 16")
@@ -440,8 +443,12 @@ class UploadScriptTest(unittest.TestCase):
 
     def test_a_new_file_checks_the_name_is_still_free_then_marks_and_sends(self):
         self.assertEqual(after_open(upload(is_dir=False, local_path="/home/user/a.mkv",
-                                           remote_path="/srv/up/a (2).mkv")), [
+                                           remote_path="/srv/up/a (2).mkv",
+                                           source_mark="ab12")), [
+            *self.LISTED,
             f'find -d 0 "/srv/up/a (2).mkv" && exit {lftp.UPLOAD_TAKEN_EXIT}',
+            f'glob -a --exist "a (2).mk[v]" && exit {lftp.UPLOAD_TAKEN_EXIT}',
+            'glob -a --not-exist "a (2).mk[v]" || exit 1',
             self.MARK,
             'put "/home/user/a.mkv" -o "/srv/up/a (2).mkv" && echo \"ftptus-upload:\" \"sent\" && du -b "/srv/up/a (2).mkv"',
         ])
@@ -449,9 +456,12 @@ class UploadScriptTest(unittest.TestCase):
     def test_replacing_a_file_deletes_the_old_one_first(self):
         self.assertEqual(after_open(upload(is_dir=False, mode="replace", overwrite=True,
                                            local_path="/home/user/a.mkv",
-                                           remote_path="/srv/up/a.mkv")), [
+                                           remote_path="/srv/up/a.mkv", source_mark="ab12")), [
+            *self.LISTED,
+            self.UNSETTLED,
             'rm -f "/srv/up/a.mkv"',
-            f'find -d 0 "/srv/up/a.mkv" || {self.MARK}',
+            'find -d 0 "/srv/up/a.mkv" || (recls -a > /dev/null && '
+            f'glob -a --not-exist "a.mk[v]" && {self.MARK})',
             'put "/home/user/a.mkv" -o "/srv/up/a.mkv" && echo \"ftptus-upload:\" \"sent\" && du -b "/srv/up/a.mkv"',
         ])
 
@@ -460,24 +470,31 @@ class UploadScriptTest(unittest.TestCase):
                                   remote_path="/srv/up/a.mkv"))
         self.assertEqual(lines, ['put -c "/home/user/a.mkv" -o "/srv/up/a.mkv" && echo \"ftptus-upload:\" \"sent\" && du -b "/srv/up/a.mkv"'])
 
-    def test_restarting_a_file_sends_it_whole_without_the_name_check(self):
-        lines = after_open(upload(is_dir=False, mode="restart", local_path="/home/user/a.mkv",
-                                  remote_path="/srv/up/a.mkv"))
-        self.assertEqual(lines, [self.MARK, 'put "/home/user/a.mkv" -o "/srv/up/a.mkv" && echo \"ftptus-upload:\" \"sent\" && du -b "/srv/up/a.mkv"'])
+    def test_restarting_a_file_deletes_it_first_like_replacing(self):
+        args = dict(is_dir=False, local_path="/home/user/a.mkv", remote_path="/srv/up/a.mkv")
+        self.assertEqual(upload(mode="restart", **args), upload(mode="replace", **args))
+
+    def test_restarting_a_folder_never_continues_inside_a_file(self):
+        lines = after_open(upload(mode="restart", source_mark="ab12"))
+        self.assertEqual(lines[0], self.UNSETTLED)
+        first, mark, second = lines[1].split(" && ")
+        self.assertNotIn(" -c ", first)
+        self.assertEqual(mark, self.MARK)                     # only once all of it is there
+        self.assertIn(" -c ", second)
 
     def test_a_new_folder_is_created_with_mkdir_which_fails_if_it_exists(self):
         local, remote = '"/home/user/Videos/My Show [2024]"', '"/srv/up/My Show [2024]"'
         mirror = "mirror -R --parallel=2 --no-symlinks --no-perms"
-        self.assertEqual(after_open(upload()), [
+        self.assertEqual(after_open(upload(source_mark="ab12")), [
             f"find -d 0 {remote} && exit {lftp.UPLOAD_TAKEN_EXIT}",
             f"mkdir {remote} && {self.MARK} && {mirror} -c {local} {remote}"
             f" && {mirror} -c {local} {remote}",
         ])
 
     def test_replacing_a_folder_sends_everything_even_older_and_same_looking_files(self):
-        lines = after_open(upload(mode="replace", overwrite=True))
-        self.assertEqual(lines[0], self.MARK)
-        first, second = lines[1].split(" && ")
+        lines = after_open(upload(mode="replace", overwrite=True, source_mark="ab12"))
+        self.assertEqual(lines[:2], ['cd "/srv/up" || exit 1', self.MARK])
+        first, second = lines[2].split(" && ")
         self.assertIn(" --transfer-all --upload-older ", first)
         self.assertNotIn(" -c ", first)                       # never continues onto an old file
         self.assertIn(" -c ", second)
@@ -549,9 +566,12 @@ class UploadScriptTest(unittest.TestCase):
         self.assertIn('"/home/user/Ünï \\"x\\" $y/Show"', script)
 
     def test_unknown_modes_are_refused(self):
-        for mode in ("", "append", "restart"):            # restart is for files only
+        for mode in ("", "append"):
             with self.subTest(mode=mode), self.assertRaises(lftp.ScriptError):
                 upload(mode=mode)
+        for mark in ('0"; !x', "AB", "a\n", "a" * 65):
+            with self.subTest(mark=mark), self.assertRaises(lftp.ScriptError):
+                upload(source_mark=mark)
 
     def test_invalid_connection_settings_are_refused_as_for_downloads(self):
         for overrides in (dict(host="h;x"), dict(user="-l"), dict(password="pw\n!touch PWNED"),

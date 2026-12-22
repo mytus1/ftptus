@@ -6,7 +6,9 @@ debug level); there is no other fallback.
 The body usually carries a download's name, which comes from the server and
 is untrusted: notify-send would read a leading "-" as an option and the
 notification server reads the body as markup.  So the summary and body go
-after "--", and the body is HTML-escaped.
+after "--", and the body is HTML-escaped.  notify-send also expands backslash
+escapes in the body ("\\074" becomes "<", after our escaping), so each
+backslash is doubled.  It leaves the summary as it is.
 """
 from __future__ import annotations
 
@@ -48,7 +50,7 @@ def notify(summary: str, body: str = "", urgency: str = "normal", icon: str = "f
         summary,
     ]
     if body:
-        cmd.append(html.escape(body, quote=False))
+        cmd.append(html.escape(body, quote=False).replace("\\", "\\\\"))
     combined = [NOTIFY_SEND, "--app-name", APP_TITLE, "--", "Transfer updates",
                 "Open Transfers to review completed items and any problems."]
     _worker.send(cmd, combined)

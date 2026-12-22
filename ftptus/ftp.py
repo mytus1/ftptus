@@ -79,6 +79,8 @@ LINK_PROBE_TIME = 10.0
 _RESYNC_TIMEOUT = 10
 # QUIT on disconnect: polite, but never worth waiting long for.
 _QUIT_TIMEOUT = 3
+# shutdown() gives the threads this long to finish; the window waits for it.
+_SHUTDOWN_WAIT = 0.3
 # One MLSD or LIST line: facts or ls columns, and a name.
 _MAX_LINE = MAX_NAME_BYTES + 4096
 # One reply on the control connection (a FEAT list, a banner).
@@ -266,9 +268,11 @@ _UNIX_TAIL = re.compile(
     r"(?P<when>\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?|\d{4})"
     r" (?P<name>.+)$")
 # DOS/IIS: "03-03-26  12:34PM  <DIR>  name" or "03-03-2026  12:34  1234 name".
+# The spaces are possessive (*+, ++): a hostile line of thousands of them
+# would otherwise be tried every way they can be split, holding up the window.
 _DOS_LINE = re.compile(
     r"^(?:(?P<m>\d{1,2})-(?P<d>\d{1,2})-(?P<y>\d{2}|\d{4})|(?P<iy>\d{4})-(?P<im>\d{1,2})-(?P<id>\d{1,2}))"
-    r"\s+(?P<h>\d{1,2}):(?P<mi>\d{2})\s*(?P<ampm>[AaPp][Mm])?\s+"
+    r"\s+(?P<h>\d{1,2}):(?P<mi>\d{2})(?:\s*+(?P<ampm>[AaPp][Mm]))?\s++"
     r"(?:(?P<dir><DIR>)|(?P<size>\d[\d,]*))\s+(?P<name>.+)$")
 
 
@@ -290,8 +294,8 @@ def _mlsd_time(value: str | None) -> float:
 
 
 def _size_value(raw: str | None) -> int | None:
-    if raw is None or not raw.isdigit():
-        return None
+    if raw is None or not raw.isascii() or not raw.isdigit() or len(raw) > 30:
+        return None                     # int() refuses "²" and thousands of digits
     size = int(raw)
     return size if size < 2 ** 63 else None
 
@@ -611,6 +615,12 @@ class _Hardened:
         self._make_file()
         self.welcome = self.getresp()
         return self.welcome
+
+    def sendcmd(self, cmd):
+        # ftplib looks for the address in PASV's reply with a regular
+        # expression that takes minutes over a long run of digits.
+        resp = super().sendcmd(cmd)
+        return resp[:512] if cmd == "PASV" else resp
 
     def getmultiline(self):
         line = self.getline()
@@ -1416,6 +1426,7 @@ class FtpBackend(QObject):
         self._ready = False
         self._closing = False
         self._shut = False
+        self._emit_guard = threading.RLock()
         self._auth_mode = ""
         self._root_path = ""
         self._login: tuple[Settings, str | None, int] | None = None   # for the size connection
@@ -1434,16 +1445,21 @@ class FtpBackend(QObject):
 
     # ---- plumbing --------------------------------------------------------
     def _emit(self, signal, *args) -> None:
-        if self._shut:
-            return
-        try:
-            signal.emit(*args)
-        except RuntimeError:            # the QObject is already gone
-            pass
+        """Every signal goes through here: none is sent once shutdown() has
+        returned (the QObject may be deleted then), whatever still runs."""
+        with self._emit_guard:
+            if self._shut:
+                return
+            try:
+                signal.emit(*args)
+            except RuntimeError:        # the QObject is already gone
+                pass
 
     def _register(self, session: _Session) -> None:
         with self._live_guard:
             self._live.add(session)
+        if self._closing:               # shutdown() came first and missed this one
+            session.abort()
 
     def _unregister(self, session: _Session) -> None:
         with self._live_guard:
@@ -1457,18 +1473,24 @@ class FtpBackend(QObject):
             session.abort()
 
     def shutdown(self) -> None:
-        """Close the connections and stop the threads.  Safe to call twice."""
+        """Close the connections and stop the threads.  Safe to call twice.
+
+        A thread that is still looking up or connecting to a server that
+        doesn't answer can't be interrupted.  It isn't waited for: it says
+        nothing more, signs in nowhere, and ends when that gives up."""
         if self._shut:
             return
         self._closing = True
         self._gen += 1
         self._ready = False
         self._abort()
-        self._shut = True
+        with self._emit_guard:
+            self._shut = True
         self._browse.submit(lambda: self._teardown(polite=False))
         self._sizer.submit(self._drop_size_session)
-        self._browse.stop(timeout=5)
-        self._sizer.stop(timeout=3)
+        end = time.monotonic() + _SHUTDOWN_WAIT
+        self._browse.stop(timeout=_SHUTDOWN_WAIT)
+        self._sizer.stop(timeout=max(0.0, end - time.monotonic()))
 
     # ---- cache -------------------------------------------------------------
     def _remember(self, listing: Listing) -> None:
@@ -1625,6 +1647,7 @@ class FtpBackend(QObject):
             self._unregister(session)
             session.close()
             return
+        session.gen = gen
         with self._live_guard:
             self._session = session
         self._root_path = root
@@ -1658,7 +1681,8 @@ class FtpBackend(QObject):
 
     def _lost(self, session: _Session, exc: BaseException) -> None:
         """The browse connection died.  Reported once, and only when we
-        didn't close it ourselves."""
+        didn't close it ourselves and no newer connect or disconnect came
+        in (they answer instead): the news isn't about the next server."""
         with self._live_guard:
             if session is not self._session:
                 return
@@ -1671,7 +1695,7 @@ class FtpBackend(QObject):
             size_session = self._size_session
         if size_session is not None:
             size_session.abort()
-        if session.aborted or self._closing:
+        if session.aborted or self._closing or session.gen != self._gen:
             return
         log.warning("FTP connection lost: %s", _describe(exc))
         self._emit(self.connection_lost, _describe(exc))
@@ -1707,7 +1731,9 @@ class FtpBackend(QObject):
         try:
             listing = session.listing(key)
         except Exception as exc:  # noqa: BLE001 - every failure gets an answer
-            if session.aborted:
+            if session.aborted or session.gen != self._gen:
+                if session.broken or _classify(exc) == "lost":
+                    self._lost(session, exc)
                 return                  # we closed it: connect/disconnect answers instead
             if not session.pipeline_data and self._pipeline_data:
                 log.info("a data connection failed after its command: connecting first from now on")
@@ -1719,8 +1745,9 @@ class FtpBackend(QObject):
             if kind == "lost" or session.broken:
                 self._lost(session, exc)
             return
-        self._remember(listing)
-        self._emit(self.listing_ready, listing)
+        if session.gen == self._gen:    # else connect/disconnect answers instead
+            self._remember(listing)
+            self._emit(self.listing_ready, listing)
         if session.broken:
             self._lost(session, ConnectionDesync("the server stopped answering after a cut-short listing"))
 

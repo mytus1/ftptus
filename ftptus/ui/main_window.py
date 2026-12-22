@@ -40,11 +40,11 @@ from PySide6.QtWidgets import (
 from .. import APP_TITLE, credentials, hostkey, notify
 from .. import remote_ops
 from ..config import SERVER_FIELDS, THEMES, Settings, server_label
-from ..jobs import JobManager, Phase, server_key, upload_names_ok
+from ..jobs import JobManager, Phase, name_folding, server_key, upload_names_ok
 from ..messages import friendly_connect_error, friendly_job_error, friendly_listing_error
-from ..naming import free_name
+from ..naming import fold_key, free_name
 from .. import kiofuse
-from ..places import describe, missing_drive
+from ..places import describe, missing_drive, not_answering
 from ..sftp import Listing, RemoteEntry, SftpBackend
 from ..validation import has_control_chars, has_direction_override, is_safe_remote_name
 from . import keys, theme
@@ -63,7 +63,7 @@ from .settings_dialog import SettingsDialog
 from .theme import L, M, S, XS
 from .widgets import (
     ElidedLabel, IconButton, Note, SecondaryButton, Splitter, StatusPill, Toast, icon,
-    label, plain_tooltip, tinted,
+    label, let_go, plain_tooltip, tinted,
 )
 
 log = logging.getLogger(__name__)
@@ -120,12 +120,46 @@ APPEARANCE = (("system", "Follow the desktop"), ("light", "Light"), ("dark", "Da
 SHORT_PROTOCOL = {"sftp": "SFTP", "ftps": "FTPS", "ftps-implicit": "FTPS", "ftp": "FTP"}
 
 
+class _TakenNames:
+    """The names other downloads into `folder` will use, compared as its
+    drive compares them: on one that ignores case or accents (macOS's by
+    default), "Movie.mkv" takes "movie.mkv" too.  The drive is only asked
+    (name_folding makes a probe file) once two names are that much alike."""
+
+    def __init__(self, folder: str, names=()) -> None:
+        self._folder = folder
+        self._names: set[str] = set()
+        self._alike: dict[str, set[str]] = {}      # fold_key -> the names with it
+        self._asked = False
+        self._key = None                           # name_folding's answer
+        for name in names:
+            self.add(name)
+
+    def add(self, name: str) -> None:
+        self._names.add(name)
+        self._alike.setdefault(fold_key(name), set()).add(name)
+
+    def __contains__(self, name: str) -> bool:
+        if name in self._names:
+            return True
+        alike = self._alike.get(fold_key(name))
+        if not alike:
+            return False
+        if not self._asked:
+            self._asked, self._key = True, name_folding(Path(self._folder))
+        key = self._key
+        return key is not None and any(key(other) == key(name) for other in alike)
+
+
 def free_local_name(folder: str, name: str, is_dir: bool,
-                    taken: set[str] | frozenset[str] = frozenset(),
+                    taken: set[str] | frozenset[str] | _TakenNames = frozenset(),
                     exists=os.path.lexists) -> str:
     """`name`, or the first of 'Name (2).ext', 'Name (3).ext', … that is
     neither in `folder` already nor in `taken` (names other downloads into
-    `folder` will use).  Folders keep their dots: 'Show.S01 (2)'."""
+    `folder` will use), as the drive compares names.  Folders keep their
+    dots: 'Show.S01 (2)'."""
+    if not isinstance(taken, _TakenNames):
+        taken = _TakenNames(folder, taken)
     return free_name(name, is_dir,
                      lambda c: c in taken or exists(os.path.join(folder, c)))
 
@@ -545,74 +579,118 @@ class _Keyring(QObject):
 
 
 class _BackendNews(QObject):
-    """Carries one browsing connection's news to the window, and drops it
-    once that connection has been replaced (the protocol changed).
+    """Carries one browsing connection's news to the window, and drops what
+    is no longer about the server in use: everything once the connection
+    object has been replaced (the protocol changed), and, while it is kept,
+    what an attempt that has been replaced still had to say.
 
-    It lives in the GUI thread, so the connection's signals (sent from its
-    own thread) arrive here queued; the window's slots never ask Qt who sent
-    them, so calling one directly is never mistaken for late news."""
+    Each piece of news is stamped with the attempt (`_turn`) it was sent
+    during, in the thread that sent it, so what was already on its way when
+    the person switched arrives with an old stamp.  A connection that is
+    being left can also still speak up afterwards: between stop() and the
+    next start() nothing is believed, and after start() nothing but how that
+    attempt went, until it has connected.
+
+    It lives in the GUI thread, so the window's slots run there.  They never
+    ask Qt who sent them: calling one directly is never mistaken for late
+    news."""
+
+    _sent = Signal(int, str, object)       # (turn, what, its arguments)
 
     def __init__(self, backend, window: "MainWindow") -> None:
         super().__init__(window)
         self.backend = backend
         self._window = window
-        backend.connected.connect(self._connected)
-        backend.connect_failed.connect(self._connect_failed)
-        backend.disconnected.connect(self._disconnected)
-        backend.connection_lost.connect(self._connection_lost)
-        backend.listing_ready.connect(self._listing_ready)
-        backend.listing_failed.connect(self._listing_failed)
-        backend.size_ready.connect(self._size_ready)
-        backend.size_failed.connect(self._size_failed)
-        backend.file_op_done.connect(self._file_op_done)
+        self._turn = 0
+        self._server_turn = 0                       # the first turn with this server
+        self._expected: tuple[str, ...] | None = None        # None: anything
+        self._sent.connect(self._deliver)
+        for signal, slot in (
+                (backend.connected, self._connected),
+                (backend.connect_failed, self._connect_failed),
+                (backend.disconnected, self._disconnected),
+                (backend.connection_lost, self._connection_lost),
+                (backend.listing_ready, self._listing_ready),
+                (backend.listing_failed, self._listing_failed),
+                (backend.size_ready, self._size_ready),
+                (backend.size_failed, self._size_failed),
+                (backend.file_op_done, self._file_op_done)):
+            signal.connect(slot, Qt.DirectConnection)        # stamped where it is sent
+
+    def start(self) -> None:
+        """A new attempt to connect begins."""
+        self._turn += 1
+        self._expected = ("connected", "connect_failed", "disconnected")
+
+    def stop(self, new_server: bool = False) -> None:
+        """The connection is being left (`new_server`: for another server)."""
+        self._turn += 1
+        self._expected = ("disconnected",)
+        if new_server:
+            self._server_turn = self._turn
 
     def is_current(self) -> bool:
         return self._window.backend is self.backend
 
+    @Slot(int, str, object)
+    def _deliver(self, turn: int, what: str, args: tuple) -> None:
+        if not self.is_current():
+            return
+        if what == "file_op_done":
+            # Answered whatever happened to the connection since, as long as
+            # it is the same server: the change may well have been made.
+            if turn >= self._server_turn:
+                self._window._on_file_op_done(*args)
+            return
+        if turn != self._turn or (self._expected is not None and what not in self._expected):
+            log.debug("ignoring late news from a connection left behind: %s", what)
+            return
+        if what == "connected":
+            self._expected = None
+        getattr(self._window, {"listing_ready": "_on_listing"}.get(what, f"_on_{what}"))(*args)
+
+    def _send(self, what: str, *args) -> None:
+        """Any thread: pass news on to the GUI thread, stamped."""
+        try:
+            self._sent.emit(self._turn, what, args)
+        except RuntimeError:                # replaced and deleted meanwhile
+            pass
+
     @Slot(str)
     def _connected(self, mode: str) -> None:
-        if self.is_current():
-            self._window._on_connected(mode)
+        self._send("connected", mode)
 
     @Slot(str, str)
     def _connect_failed(self, kind: str, message: str) -> None:
-        if self.is_current():
-            self._window._on_connect_failed(kind, message)
+        self._send("connect_failed", kind, message)
 
     @Slot()
     def _disconnected(self) -> None:
-        if self.is_current():
-            self._window._on_disconnected()
+        self._send("disconnected")
 
     @Slot(str)
     def _connection_lost(self, message: str) -> None:
-        if self.is_current():
-            self._window._on_connection_lost(message)
+        self._send("connection_lost", message)
 
     @Slot(object)
     def _listing_ready(self, listing) -> None:
-        if self.is_current():
-            self._window._on_listing(listing)
+        self._send("listing_ready", listing)
 
     @Slot(str, str)
     def _listing_failed(self, path: str, message: str) -> None:
-        if self.is_current():
-            self._window._on_listing_failed(path, message)
+        self._send("listing_failed", path, message)
 
     @Slot(str, object)
     def _size_ready(self, path: str, total) -> None:
-        if self.is_current():
-            self._window._on_size_ready(path, total)
+        self._send("size_ready", path, total)
 
     @Slot(str, str)
     def _size_failed(self, path: str, message: str) -> None:
-        if self.is_current():
-            self._window._on_size_failed(path, message)
+        self._send("size_failed", path, message)
 
     @Slot(str, list, str)
     def _file_op_done(self, op: str, paths: list, message: str) -> None:
-        if self.is_current():
-            self._window._on_file_op_done(op, paths, message)
+        self._send("file_op_done", op, paths, message)
 
 
 def make_backend(protocol: str, parent: QObject | None = None):
@@ -658,6 +736,8 @@ class MainWindow(QMainWindow):
         self.manager = JobManager(settings, self)
         self._local_backend = local_backend
         self._password: str | None = None
+        self._password_prompt: PasswordPrompt | None = None     # the one open, if any
+        self._sizing_key: tuple | None = None     # whose folders the connection measures
         self._save_password_once_connected = False
         self._tried_password_fallback = False
         self._auto_reconnects = 0
@@ -1077,6 +1157,28 @@ class MainWindow(QMainWindow):
         self._attempt += 1
         self._lookup_token = 0
         self._lookup_purpose = ""
+        if self._password_prompt is not None:
+            self._password_prompt.reject()       # it asks for the attempt just dropped
+
+    def _connect_backend(self, password: str | None) -> None:
+        """Connect to the server in Settings; whatever an earlier attempt or
+        connection still has to say no longer counts."""
+        self._abandon_sizing()
+        self._sizing_key = self._current_server_key()
+        self._news.start()
+        self.backend.connect(self.settings, password)
+
+    def _disconnect_backend(self) -> None:
+        self._abandon_sizing()
+        self._news.stop()
+        self.backend.disconnect()
+
+    def _abandon_sizing(self) -> None:
+        """The connection measuring folders for downloads is gone, and its
+        answers with it: those downloads go on without a size."""
+        key, self._sizing_key = self._sizing_key, None
+        if key is not None:
+            self.manager.abandon_sizing(key)
 
     def _begin_connect(self, reconnecting: bool = False) -> None:
         self._cancel_pending_sign_in()
@@ -1104,7 +1206,7 @@ class MainWindow(QMainWindow):
             return
         dialog = TrustServerDialog(host, port, detail, self)
         result = dialog.exec()
-        dialog.deleteLater()
+        let_go(dialog)
         if attempt != self._attempt:
             return
         if result != TrustServerDialog.Accepted:
@@ -1151,7 +1253,7 @@ class MainWindow(QMainWindow):
             return
         dialog = TrustCertificateDialog(host, port, info, changed=pinned is not None, parent=self)
         result = dialog.exec()
-        dialog.deleteLater()
+        let_go(dialog)
         if attempt != self._attempt:
             return
         if result != TrustCertificateDialog.Accepted:
@@ -1172,7 +1274,7 @@ class MainWindow(QMainWindow):
     def _authenticate(self) -> None:
         if self.settings.signs_in_anonymously:
             self.manager.set_password(None)          # a guest: no password at all
-            self.backend.connect(self.settings, None)
+            self._connect_backend(None)
         elif self.settings.is_ftp or self.settings.auth_mode == "password":
             if self._password:
                 self._connect_with(self._password)
@@ -1183,12 +1285,12 @@ class MainWindow(QMainWindow):
             self._lookup_token = self._keyring.lookup(*self._account())
         else:
             self.manager.set_password(None)
-            self.backend.connect(self.settings, None)
+            self._connect_backend(None)
 
     def _connect_with(self, password: str) -> None:
         self._password = password
         self.manager.set_password(password)
-        self.backend.connect(self.settings, password)
+        self._connect_backend(password)
 
     def _on_password_found(self, token: int, password) -> None:
         if token != self._lookup_token:
@@ -1196,9 +1298,12 @@ class MainWindow(QMainWindow):
         self._lookup_token = 0
         purpose, self._lookup_purpose = self._lookup_purpose, ""
         password = password if isinstance(password, str) and password else None
+        attempt = self._attempt
         if purpose == "sign-in":
             if not password:
                 password = self._ask_password()
+                if attempt != self._attempt:
+                    return               # another attempt began meanwhile: it tells its own story
                 if password is None:
                     self._cancelled_sign_in()
                     return
@@ -1208,6 +1313,8 @@ class MainWindow(QMainWindow):
             # with none to offer, just ask for the password.
             reason = KEY_REJECTED if getattr(self.backend, "offered_keys", False) else ""
             password = password or self._ask_password(reason=reason)
+            if attempt != self._attempt:
+                return
             if password:
                 # For this session only; "Automatic" stays the preference.
                 self._connect_with(password)
@@ -1220,37 +1327,46 @@ class MainWindow(QMainWindow):
                         "will be asked for again next time.", "warning")
 
     def _ask_password(self, reason: str = "", error: str = "") -> str | None:
-        """Ask for the password.  It is only saved once it has worked."""
+        """Ask for the password.  It is only saved once it has worked.
+        None when cancelled, when another attempt to connect began meanwhile,
+        or when the question is already on screen (that one goes on)."""
+        if self._password_prompt is not None:
+            return None
         dialog = PasswordPrompt(self.settings.user, self.settings.host,
                                 credentials.available(), self, reason=reason, error=error)
         attempt = self._attempt
         self._save_password_once_connected = False
+        self._password_prompt = dialog
         try:
             if dialog.exec() != PasswordPrompt.Accepted or attempt != self._attempt:
                 return None
             self._save_password_once_connected = bool(dialog.should_save)
             return dialog.value or None
         finally:
+            self._password_prompt = None
             dialog.password.clear()
-            dialog.deleteLater()
+            let_go(dialog)
 
     def _cancelled_sign_in(self) -> None:
         self._fail_ui("You're not signed in", "Enter your password to see your files.",
                       second="Enter password", second_action=self._reenter_password)
 
-    def _reenter_password(self) -> None:
-        """Forget the saved password and ask again (also from Details)."""
+    def _reenter_password(self) -> bool:
+        """Forget the saved password and ask again, for the server in use
+        (also from Details, for its transfers).  False when cancelled."""
         if self.settings.signs_in_anonymously:
             self._edit_connection()                  # no password to ask for: a user name is
-            return
+            return False
         password = self._ask_password()
         if password is None:
-            return
+            return False
+        self._cancel_pending_sign_in()               # this answer replaces what was under way
         self._keyring.clear(*self._account())
         self._hide_problem()
         self.header.set_state("connecting", self._who())
         self.browser.show_connecting()
         self._connect_with(password)
+        return True
 
     def _on_connected(self, mode: str) -> None:
         if self._save_password_once_connected and self._password:
@@ -1294,7 +1410,10 @@ class MainWindow(QMainWindow):
             self._keyring.clear(*self._account())
             self._password = None
             self.manager.set_password(None)
+            attempt = self._attempt
             password = self._ask_password(error=WRONG_PASSWORD)
+            if attempt != self._attempt:
+                return
             if password:
                 self._connect_with(password)
                 return
@@ -1324,6 +1443,7 @@ class MainWindow(QMainWindow):
     def _on_connection_lost(self, message: str) -> None:
         log.warning("connection lost: %s", message)
         self._drop_waiting_uploads()
+        self._abandon_sizing()
         if self._auto_reconnects < 1:
             self._auto_reconnects += 1
             self.header.set_state("reconnecting", self._who())
@@ -1350,6 +1470,9 @@ class MainWindow(QMainWindow):
             self._title_timer.start()
 
     def _reconnect(self) -> None:
+        if self._password_prompt is not None:
+            self._reconnect_timer.start()      # never close it under the person typing
+            return
         self._begin_connect(reconnecting=True)
 
     def _on_disconnected(self) -> None:
@@ -1362,7 +1485,7 @@ class MainWindow(QMainWindow):
         dialog.exec()
         if dialog.dont_show.isChecked():
             self._dismiss_tip()
-        dialog.deleteLater()
+        let_go(dialog)
 
     def _dismiss_tip(self) -> None:
         self.tip.hide()
@@ -1429,11 +1552,11 @@ class MainWindow(QMainWindow):
     def _on_size_ready(self, path: str, total: int) -> None:
         self._sizes[path] = total
         self.browser.set_folder_size(path, total)
-        self.manager.on_size_ready(path, total)
+        self.manager.on_size_ready(path, total, self._current_server_key())
         self.download_bar.set_selection(self._selection, self._sizes)
 
     def _on_size_failed(self, path: str, message: str) -> None:
-        self.manager.on_size_failed(path, message)
+        self.manager.on_size_failed(path, message, self._current_server_key())
         self.browser.folder_size_failed(path)     # stop showing "Measuring…"
 
     def _on_selection_changed(self, entries: list) -> None:
@@ -1554,6 +1677,11 @@ class MainWindow(QMainWindow):
             return
         if self.download_bar.picker.destination() != destination:
             self.download_bar.picker.set_destination(destination)
+        drive = not_answering(destination)
+        if drive:
+            self._flash(f"{_shown_name(drive)} isn't answering right now. Check that it's "
+                        "connected, or open another folder in “This computer”.", "warning")
+            return
         drive = missing_drive(destination)
         if drive:
             self._flash(f"{drive} isn't plugged in right now. Plug it in, or open another "
@@ -1574,10 +1702,14 @@ class MainWindow(QMainWindow):
         here = self._current_server_key()
         # Every server shares the same local namespace. Only the same
         # server's jobs can be resumed, even when two remote paths match.
-        taken = set()
+        # A finished download is done with: its item can be downloaded again,
+        # and its name is free once the file has gone (what is still in the
+        # folder is never overwritten: free_local_name looks there).
+        taken = _TakenNames(destination)
         previous = {}
         for job in self.manager.jobs:
-            if not job.is_upload and job.destination == destination:
+            if not job.is_upload and job.destination == destination \
+                    and job.phase is not Phase.DONE:
                 taken.add(_local_name(job))
                 if getattr(job, "server_key", here) == here:
                     previous.setdefault(job.remote_path, job)
@@ -1643,6 +1775,8 @@ class MainWindow(QMainWindow):
         items: list[_UploadItem] = []
         refused: list[str] = []
         gone: list[str] = []
+        silent: list[tuple[str, str]] = []         # (name, its drive): not answering
+        drives: dict[str, str] = {}                # folder -> its drive, if that is silent
         seen: set[str] = set()
         for raw in paths:
             if not isinstance(raw, str) or not os.path.isabs(raw):
@@ -1655,6 +1789,12 @@ class MainWindow(QMainWindow):
             if local in seen:
                 continue
             seen.add(local)
+            within = os.path.dirname(local)
+            if within not in drives:
+                drives[within] = not_answering(local)
+            if drives[within]:
+                silent.append((name, drives[within]))
+                continue
             try:
                 st = os.lstat(local)
             except OSError:
@@ -1670,6 +1810,10 @@ class MainWindow(QMainWindow):
         if gone:
             what = f"“{_shown_name(gone[0])}”" if len(gone) == 1 else f"{len(gone)} items"
             notes.append(f"Skipped {what}: no longer on this computer.")
+        if silent:
+            what = f"“{_shown_name(silent[0][0])}”" if len(silent) == 1 else f"{len(silent)} items"
+            notes.append(f"Skipped {what}: {_shown_name(silent[0][1])} isn't answering right "
+                         "now. Check that it's connected.")
         if not items:
             self._flash(" ".join(notes) or "Nothing to upload.", "warning")
             return
@@ -1719,7 +1863,7 @@ class MainWindow(QMainWindow):
                                 on_this_computer=item.local)
         dialog.exec()
         choice, rest = dialog.choice(), dialog.apply_to_rest()
-        dialog.deleteLater()
+        let_go(dialog)
         return choice, rest
 
     def _queue_uploads(self, folder: str, items: list, listing: Listing, notes: list,
@@ -1728,17 +1872,18 @@ class MainWindow(QMainWindow):
         here = self._current_server_key()
         previous = {}
         taken = set(on_server)
+        claimed = set()               # names other uploads into this folder will write to
         for job in self.manager.jobs:
             if job.is_upload and job.destination == folder and getattr(job, "server_key", here) == here:
                 if job.phase is not Phase.DONE:
                     previous.setdefault(job.local_source, job)
                 if not job.phase.is_terminal:
-                    taken.add(posixpath.basename(job.remote_path))
-        clashes = sum(it.name in on_server and it.local not in previous for it in items)
+                    claimed.add(posixpath.basename(job.remote_path))
+        taken |= claimed
         remembered = ""
         moved_aside: list[tuple[str, str]] = []    # renamed without asking (see below)
         already: list[str] = []
-        for item in items:
+        for i, item in enumerate(items):
             existing = previous.get(item.local)
             if existing is not None:
                 if existing.phase in (Phase.FAILED, Phase.PAUSED, Phase.CANCELLED):
@@ -1747,15 +1892,24 @@ class MainWindow(QMainWindow):
                     already.append(item.name)
                 continue
             name, overwrite = item.name, False
-            if item.name in on_server:
-                clashes -= 1
+            if item.name in claimed and not (item.name in on_server and remembered == SKIP):
+                # Another upload into this folder (in this batch, or queued
+                # earlier) will have the name, whether or not something on
+                # the server has it now: this one goes beside it.
+                name = free_name(item.name, item.is_dir, taken)
+                moved_aside.append((item.name, name))
+            elif item.name in on_server:
                 can_replace = on_server[item.name].is_dir == item.is_dir
                 kept = free_name(item.name, item.is_dir, taken)
                 choice = remembered
                 if choice == REPLACE and not can_replace:
                     choice = ""                  # nothing to replace: ask about this one
                 if not choice:
-                    choice, rest = self._ask_conflict(item, folder, kept, clashes,
+                    # How many more would be asked about after this one.
+                    others = len({it.name for it in items[i + 1:]
+                                  if it.name in on_server and it.name not in claimed
+                                  and it.local not in previous} - {item.name})
+                    choice, rest = self._ask_conflict(item, folder, kept, others,
                                                       can_replace, on_server[item.name])
                     if rest:
                         remembered = choice
@@ -1765,12 +1919,8 @@ class MainWindow(QMainWindow):
                     overwrite = True
                 else:
                     name = kept               # Keep both, as asked
-            elif item.name in taken:
-                # Another upload into this folder (in this batch, or queued
-                # earlier) will have the name: this one goes beside it.
-                name = free_name(item.name, item.is_dir, taken)
-                moved_aside.append((item.name, name))
             taken.add(name)
+            claimed.add(name)
             self.manager.add_upload(item.local, posixpath.join(folder, name), item.is_dir,
                                     overwrite=overwrite)
         if already:
@@ -1871,7 +2021,7 @@ class MainWindow(QMainWindow):
                             icon_names=icon_names, parent=self)
         accepted = dialog.exec() == NameDialog.Accepted
         value = dialog.value()
-        dialog.deleteLater()
+        let_go(dialog)
         return value if accepted and value else None
 
     def _ask_delete(self, entries: list) -> bool:
@@ -1879,7 +2029,7 @@ class MainWindow(QMainWindow):
         stand in)."""
         dialog = DeleteDialog([(e.name, e.is_dir) for e in entries], parent=self)
         accepted = dialog.exec() == DeleteDialog.Accepted
-        dialog.deleteLater()
+        let_go(dialog)
         return accepted
 
     def _send_server_op(self, op: str, paths: list[str]) -> None:
@@ -2020,9 +2170,35 @@ class MainWindow(QMainWindow):
         if job is not None:
             # Details passes the job id along, as the Transfers list does.
             dialog = DetailsDialog(job, self, manager=self.manager, on_sign_in=self._reenter_password,
-                                   on_show_on_server=self._show_job_on_server)
+                                   on_show_on_server=self._show_job_on_server,
+                                   server_of=self._server_of,
+                                   on_switch_server=self._switch_to_server_of)
             dialog.exec()
-            dialog.deleteLater()
+            let_go(dialog)
+
+    def _saved_server_of(self, job) -> str:
+        """The id of the saved server a transfer is for ("": not saved)."""
+        return next((e["id"] for e in self.settings.servers
+                     if server_key(e["protocol"], e["host"], e["port"], e["user"])
+                     == job.server_key), "")
+
+    def _server_of(self, job) -> str:
+        """Where a transfer's server is: "here" (the one in use), "saved"
+        (another saved one) or "gone" (no longer saved)."""
+        # A transfer queued before transfers knew their server is this one's.
+        if not (job.host or job.protocol) or job.server_key == self._current_server_key():
+            return "here"
+        return "saved" if self._saved_server_of(job) else "gone"
+
+    def _switch_to_server_of(self, job_id: str) -> bool:
+        """Details' "Switch server": sign in to the server a transfer is for.
+        False when that can't be done (any more)."""
+        job = self.manager.find(job_id)
+        server_id = self._saved_server_of(job) if job is not None else ""
+        if not server_id:
+            return False
+        self._switch_server(server_id)
+        return True
 
     def _on_schedule_reached(self, waiting: int) -> None:
         """The time set with "Start later…" has come: say so once."""
@@ -2080,12 +2256,15 @@ class MainWindow(QMainWindow):
 
     def _edit_connection(self, first_run: bool = False) -> None:
         dialog = SetupWizard(self.settings, self, first_run=first_run)
-        if dialog.exec() != SetupWizard.Accepted:
-            if first_run:
-                self.header.set_state("idle", "Not set up yet", offer_action=False)
-            return
-        before = self._connection_details()
-        dialog.apply_to(self.settings)
+        try:
+            if dialog.exec() != SetupWizard.Accepted:
+                if first_run:
+                    self.header.set_state("idle", "Not set up yet", offer_action=False)
+                return
+            before = self._connection_details()
+            dialog.apply_to(self.settings)
+        finally:
+            let_go(dialog)
         self.settings.sync_current_server()
         self.settings.save()
         self._apply_connection(before)
@@ -2100,7 +2279,7 @@ class MainWindow(QMainWindow):
         self.header.set_switchable(self.settings.is_configured or bool(self.settings.servers))
         self._update_server_title()
         if self.settings.is_configured:
-            self.backend.disconnect()
+            self._disconnect_backend()
             self._auto_reconnects = 0
             self._begin_connect()
 
@@ -2142,9 +2321,12 @@ class MainWindow(QMainWindow):
     def _add_server(self) -> None:
         draft = Settings()               # the defaults: nothing read from disk
         dialog = SetupWizard(draft, self)
-        if dialog.exec() != SetupWizard.Accepted:
-            return
-        dialog.apply_to(draft)
+        try:
+            if dialog.exec() != SetupWizard.Accepted:
+                return
+            dialog.apply_to(draft)
+        finally:
+            let_go(dialog)
         if not draft.is_configured:
             return
         server_id = self.settings.add_server(draft.connection_fields())
@@ -2172,7 +2354,7 @@ class MainWindow(QMainWindow):
             dialog.exec()
         finally:
             self._servers_dialog = None
-            dialog.deleteLater()
+            let_go(dialog)
 
     def _change_server(self, server_id: str) -> None:
         s = self.settings
@@ -2183,9 +2365,12 @@ class MainWindow(QMainWindow):
         for name in SERVER_FIELDS:
             setattr(draft, name, entry[name])
         dialog = SetupWizard(draft, self)
-        if dialog.exec() != SetupWizard.Accepted:
-            return
-        dialog.apply_to(draft)
+        try:
+            if dialog.exec() != SetupWizard.Accepted:
+                return
+            dialog.apply_to(draft)
+        finally:
+            let_go(dialog)
         if not draft.is_configured:
             return
         if server_id == s.current_server:
@@ -2223,7 +2408,8 @@ class MainWindow(QMainWindow):
             return
         s.save()
         self._server_changed()
-        self.backend.disconnect()
+        self._disconnect_backend()
+        self._hide_problem()                     # its buttons were about that server
         self._set_connected(False)
         self.header.set_state("idle", self._who(), offer_action=True)
         self.header.set_switchable(False)
@@ -2239,6 +2425,8 @@ class MainWindow(QMainWindow):
         self._waiting_uploads.clear()
         self._refresh_after_upload.clear()
         self._server_ops.clear()            # their answers are about the old server
+        self._news.stop(new_server=True)
+        self._abandon_sizing()
         self.backend.invalidate()
         self.browser.reset()
         self._forget_sizes()
@@ -2263,7 +2451,7 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self.settings, self, on_change_connection=self._edit_connection,
                                 open_advanced=open_advanced)
         result = dialog.exec()
-        dialog.deleteLater()
+        let_go(dialog)
         if result != SettingsDialog.Accepted:
             self._sync_appearance_menu()
             return
@@ -2276,7 +2464,7 @@ class MainWindow(QMainWindow):
     def _about(self) -> None:
         dialog = AboutDialog(self)
         dialog.exec()
-        dialog.deleteLater()
+        let_go(dialog)
 
     # ---- geometry / lifecycle ------------------------------------------------------
     def _restore_geometry(self) -> None:
@@ -2414,6 +2602,7 @@ class MainWindow(QMainWindow):
                 box.exec()
             finally:
                 self._quit_question = None
+                let_go(box)
             if box.clickedButton() is keep and self.confirm_quit:
                 event.ignore()
                 return

@@ -3,7 +3,8 @@
 ## Resume here
 
 **Work on `codex/desktop-review`.** Both desktop review passes are in
-`fa141b2`. The changes cover the two-pane interface, sign-in, transfer
+`fa141b2`. Fixes from the [whole-project review](#whole-project-review)
+follow the version commit `329c583`. The desktop changes cover the two-pane interface, sign-in, transfer
 recovery, accessibility and resource use. GitHub's default branch
 `main` still points to the published `v1.1.1`. A plain clone opens that
 older code.
@@ -31,7 +32,8 @@ stay on the build machine. Rebuild from source in a clean checkout.
 
 ### Next work
 
-1. **Build the first candidate.** The app reports `1.2.0-rc.1`. The Arch
+1. **Build the first candidate** from a commit that contains the
+   whole-project fixes, never from `329c583`. The app reports `1.2.0-rc.1`. The Arch
    package and Mac bundle use `1.2.0rc1`, as the
    [versioning checklist](../CONTRIBUTING.md#versioning-review-builds)
    describes. Set the AppStream date to the tag day, commit, then build
@@ -41,9 +43,10 @@ stay on the build machine. Rebuild from source in a clean checkout.
    commit and results beside the [existing checks](#verification-and-limits).
    The [platform checklist](#what-remains-platform-dependent) distinguishes
    hardware checks from the Linux archive checks.
-3. **Follow up separately** on a single Linux crash reported after adding
-   a server and connecting. It did not reproduce offscreen. Try a disposable
-   local server first. Request a redacted traceback if it recurs.
+3. **Watch for the Linux crash** reported once after adding a server and
+   connecting. A matching fault was found and fixed: Python could destroy the
+   setup window on the connection's thread. There was no traceback, so it
+   can't be confirmed as the same crash. Request a redacted one if it recurs.
 4. **Repository settings** — GitHub private vulnerability reporting was
    disabled at handoff. If the maintainer enables it, update
    [SECURITY.md](../SECURITY.md).
@@ -61,9 +64,10 @@ treats the review package as a reinstall of `1:1.1.1-1`. In the review
 build, the header shows the connection type beside the connection status.
 
 The original review machine keeps those two installers under
-`dist/review/`. Treat them as historical test builds. For a local check,
-run `python3 tests/check_package.py` with one trusted archive path at a
-time. If the folder is absent, follow the
+`dist/review/`. Treat them as historical test builds. The package check
+compares every app file with the current commit and rejects extra files, so
+check these from a checkout of `fa141b2`: run
+`python3 tests/check_package.py` with one trusted archive path at a time. If the folder is absent, follow the
 [build instructions](../CONTRIBUTING.md#building-and-checking-packages)
 in a fresh checkout. The source and tests are all tracked in Git.
 
@@ -89,6 +93,47 @@ is pending the [remaining platform checks](#what-remains-platform-dependent).
 | Medium | Queue insertion repeatedly numbered the entire queue. Large selections repeatedly derived folders from paths. | Assign the next position on append, combine bursts of position changes and reuse the folder grouping. Index existing jobs once when preparing a batch. |
 | Medium | Idle polling, frequent animation updates and an unfinished verbose log line could consume resources without useful screen updates. | Check an idle queue every 30 seconds. Add and resume trigger immediate checks. Keep one-second polling for waiting, scheduled or active work. Stop hidden status animation and animate at roughly 30 fps. Omit log lines over 64 KiB as a whole. |
 | Medium | A damaged saved file or failed log write could interrupt startup or transfer preparation. | Recover usable entries, fall back to defaults for invalid numbers, preserve unreadable JSON for inspection and explain log write failures. |
+
+## Whole-project review
+
+A second review on 2026-12-22 tried to break the app at `329c583`. It
+confirmed 45 separate problems, all but one by reproducing them. Each one
+was fixed, apart from the limits below. Regression tests are in
+`tests/unit/test_review_*.py`. The most serious were:
+
+| Area | Problem | Fix |
+| --- | --- | --- |
+| Uploads | A failed first attempt marked the server's file as the app's own, so a retry could splice or overwrite it. | The server must list the folder and show the name is free. The mark also records the state of the source. |
+| Downloads | Old progress files, changed sources and drives without hole reporting led to damaged files shown as Downloaded. | Progress files must fit their data. The item is compared with its first listing before it carries on. |
+| Local files | A retry could overwrite a person's own file. | The app creates its target exclusively and remembers it, or takes a free name. |
+| Host keys | Text from the server could add an unseen key to `known_hosts`, and unproven keys were saved. | Only one exact, whole key is saved: the one shown. |
+| Passwords | Details could send one server's password to another. | Signing in is only offered for the server in use. |
+| Stability | The setup window could be destroyed on the network thread. A dead share froze the window. | Python keeps dialogs until Qt deletes them. Risky drives are asked on a separate thread with a short limit. |
+
+The [changelog](../CHANGELOG.md) lists the rest.
+
+Results on Linux with all fixes together: 1,622 unit tests, 17 skipped, none
+failing; all previews, with accessibility at 100%, 150% and 200%; the desktop
+smoke test; 142 of 142 FTP and FTPS checks; 12 of 12 Samba checks; and 2,000
+soak transfers with steady threads and descriptors.
+
+**Known limits:**
+
+- Files inside a partly downloaded folder aren't tracked one by one. If
+  someone edits one while the download is paused, resuming can replace it.
+- FTP can't create a file only if it is new, so a small gap remains between
+  the name check and the upload.
+- A share that stops responding just as a download starts can still block the
+  window.
+- A drive mounted by hand two levels down (`/mnt/nas/media`), not in
+  `/etc/fstab`, isn't noticed as missing if its parent folder has other files.
+- After a crash before the first progress file, a direct download starts again
+  as "Name (2)" and leaves the old partial file.
+
+**Not verified:** the Mac changes on a Mac, real NFS and exFAT drives, SSH
+jump hosts, and a full Arch or Mac package build. The hashes in `pins.json`
+come from the existing download cache and were not checked against a second
+source.
 
 ## Measurements
 
@@ -175,9 +220,10 @@ uncollectable on exit.
   and checks volume paths. Linux tests use stand-ins for native APIs.
 - The Linux wheel excludes the Apple-specific adapters. The Mac build
   checks for the Cocoa plugin, Keychain support, executable files and
-  application code. Bytecode compilation uses four workers and stops on
-  errors. The archive check compares the packaged Python sources with
-  the working tree.
+  application code. It builds from the commit, with every download pinned in
+  `packaging/macos/pins.json`. Bytecode compilation uses four workers and
+  stops on errors or on another Python version. The archive check compares
+  all app files with the commit and rejects extra files.
 
 ## Verification and limits
 
@@ -186,7 +232,7 @@ These results cover the desktop changes in `fa141b2` on Linux.
 | Check | Result |
 | --- | --- |
 | Arch package unit run | 1,432 tests, 23 skipped, zero failures |
-| UI previews | 13 suites including accessibility, both file panes, setup, settings and transfers |
+| UI previews | 12 suites with checks, plus `foundation.py`, which only renders two images to look at |
 | FTP and both FTPS modes on loopback | 142 of 142 checks passed |
 | Local Samba share | 12 of 12 checks passed |
 | Unpacked Arch package on Wayland | 42 of 42 checks passed |

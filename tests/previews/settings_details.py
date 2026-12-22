@@ -450,6 +450,20 @@ def check_details() -> None:
     check(d.action_button.text() == "Enter password", "on_sign_in returning False keeps Enter password")
     check(d.problem.isVisibleTo(d) and d.bar.tone() == "danger", "failed: problem note, danger bar")
     d.deleteLater()
+    # another server's transfer: never "Enter password" (that asks for the one in use)
+    where = ["saved"]
+    d = DetailsDialog(failed, manager=manager, on_sign_in=lambda: signed.append("wrong"),
+                      server_of=lambda _job: where[0], on_switch_server=lambda i: signed.append(i))
+    signed.clear()
+    check(d.action_button.text() == "Switch server" and "Press Switch server" in d.problem.text.text(),
+          f"another saved server: Switch server ({d.problem.text.text()!r})")
+    d.action_button.click()
+    check(signed == [failed.id], "Switch server → on_switch_server(job id)")
+    where[0] = "gone"
+    d.refresh()
+    check(d.action_button.text() == "Try again" and "no longer one of your servers"
+          in d.problem.text.text(), f"a forgotten server: says so ({d.problem.text.text()!r})")
+    d.deleteLater()
     other = Job(name="x.mkv", remote_path=f"{ROOT}/x.mkv", is_dir=False, destination=DL,
                 phase=Phase.FAILED, error="lftp exited with status 1. Connection timed out")
     manager.jobs.append(other)

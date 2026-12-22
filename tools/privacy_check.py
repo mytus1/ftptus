@@ -6,7 +6,8 @@ list them, one per line, in a file called .privacy-words at the top of the
 repository (git ignores it).  Put in anything that would identify you: your
 real name, e-mail addresses, user names, server host names, the computer's
 name, your home folder's path, private IP addresses, names of your own files.
-Lines starting with # are comments.  Matching ignores case.
+Lines starting with # are comments.  Matching ignores case, accented letters
+included.
 
     python3 tools/privacy_check.py             # the files as they are now
     python3 tools/privacy_check.py --history   # every commit: files, messages, authors
@@ -24,9 +25,11 @@ computer: files, file names, messages, authors, and tags pushed).
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 WORDS_FILE = ".privacy-words"
@@ -41,7 +44,7 @@ _FINE_EMAIL = re.compile(
     rb"|[a-z0-9.-]*\.example|openssh\.com|anthropic\.com|localhost)$", re.IGNORECASE)
 
 
-def git(*args: str, data: bytes | None = None) -> bytes:
+def git(*args: str | bytes, data: bytes | None = None) -> bytes:
     return subprocess.run(("git", *args), input=data, capture_output=True, check=True).stdout
 
 
@@ -57,7 +60,20 @@ def repo_roots() -> list[Path]:
     return roots
 
 
-def load_words() -> list[bytes]:
+def fold(text: str) -> str:
+    """For comparing without case, and with an accent written either way (a
+    Mac may store "é" as "e" and an accent)."""
+    if text.isascii():
+        return text.lower()
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).casefold())
+
+
+def shown(path: bytes) -> str:
+    """A path as text any terminal can print; odd bytes become \\xNN."""
+    return path.decode("utf-8", "backslashreplace")
+
+
+def load_words() -> list[str]:
     for root in repo_roots():
         path = root / WORDS_FILE
         if path.is_file():
@@ -65,13 +81,13 @@ def load_words() -> list[bytes]:
             for line in path.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
                 if line and not line.startswith("#"):
-                    words.append(line.lower().encode())
+                    words.append(fold(line))
             return words
     return []
 
 
 class Scanner:
-    def __init__(self, words: list[bytes]) -> None:
+    def __init__(self, words: list[str]) -> None:
         self.words = words
         self.found = 0
 
@@ -80,57 +96,65 @@ class Scanner:
         for number, line in enumerate(data.splitlines(), 1):
             if ALLOW_MARK in line:
                 continue
-            low = line.lower()
-            hits = [w.decode() for w in self.words if w in low]
+            low = fold(line.decode("utf-8", "replace"))
+            hits = [w for w in self.words if w in low]
             hits += [m.group().decode(errors="replace") for m in _EMAIL.finditer(line)
                      if not _FINE_EMAIL.search(m.group())]
             if hits:
                 self.found += 1
                 print(f"{where}:{number}: {', '.join(sorted(set(hits)))}", flush=True)
 
-    def name(self, where: str, value: str) -> None:
-        self.text(where, value.encode())
+    def name(self, where: str, path: bytes) -> None:
+        # One line whatever is in it: a name may hold a line break.
+        self.text(f"({where}) {shown(path)}", b" ".join(path.splitlines()))
 
 
 def scan_tree(s: Scanner) -> None:
-    for path in git("ls-files", "-z").decode().split("\0"):
+    for path in git("ls-files", "-z").split(b"\0"):
         if not path:
             continue
-        s.name(f"(file name) {path}", path)
-        p = Path(path)
+        s.name("file name", path)
+        p = Path(os.fsdecode(path))
         if p.is_file() and not p.is_symlink():
-            s.text(path, p.read_bytes())
+            s.text(shown(path), p.read_bytes())
 
 
 def scan_staged(s: Scanner) -> None:
-    for path in git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").decode().split("\0"):
+    for path in git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split(b"\0"):
         if path:
-            s.name(f"(file name) {path}", path)
-            s.text(f"{path} (staged)", git("show", f":{path}"))
-    ident = git("var", "GIT_AUTHOR_IDENT").decode()
-    s.name("(commit author)", ident.rsplit(">", 1)[0] + ">")
+            s.name("file name", path)
+            s.text(f"{shown(path)} (staged)", git("show", b":" + path))
+    ident = git("var", "GIT_AUTHOR_IDENT")
+    s.text("(commit author)", ident.rsplit(b">", 1)[0] + b">")
+
+
+def names_in(revs: tuple[str, ...]) -> set[bytes]:
+    """Every path any of these commits adds, changes or removes.  Compared with
+    each parent and without following renames, so a name is found whichever
+    commit it came, went or was merged in."""
+    commits = git("rev-list", *revs)
+    return set(git("diff-tree", "--stdin", "--root", "-r", "-m", "--no-renames", "--name-only",
+                   "--no-commit-id", "-z", data=commits).split(b"\0")) - {b""}
 
 
 def scan_history(s: Scanner, revs: tuple[str, ...] = ("--all",), tags: bool = True) -> None:
     """Every commit reachable from `revs` (default: all of them): files,
     file names, authors, committers, messages; and the tags, unless `tags`
     is False."""
-    seen: set[str] = set()
-    objects = git("rev-list", "--objects", *revs).decode().splitlines()
+    for path in sorted(names_in(revs)):
+        s.name("file name in history", path)
+    # Git lists each content once, under one of the names it has had.
     blobs = []
-    for line in objects:
-        sha, _, path = line.partition(" ")
+    for line in git("rev-list", "--objects", *revs).split(b"\n"):
+        sha, _, path = line.partition(b" ")
         if path:
-            s.name(f"(file name in history) {path}", path)
-            if sha not in seen:
-                seen.add(sha)
-                blobs.append((sha, path))
+            blobs.append((sha.decode(), path))
     kinds = git("cat-file", "--batch-check=%(objectname) %(objecttype)",
                 data="\n".join(sha for sha, _ in blobs).encode()).decode().split("\n")
     is_blob = {line.split()[0] for line in kinds if line.endswith(" blob")}
     for sha, path in blobs:
         if sha in is_blob:
-            s.text(f"{path} @ blob {sha[:10]}", git("cat-file", "blob", sha))
+            s.text(f"{shown(path)} @ blob {sha[:10]}", git("cat-file", "blob", sha))
     log = git("log", *revs, "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x01")
     for record in log.split(b"\x01"):
         parts = record.strip(b"\n").split(b"\x00")
