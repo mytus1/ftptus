@@ -16,6 +16,19 @@ in plain words, and it never loses or overwrites anyone's files.
 - `DESIGN.md` is the UI specification; `docs/guide.md` explains every
   feature and how transfers are run.
 
+## Versioning review builds
+
+Give each candidate a distinct version before building installers. For
+example, use `1.2.0-rc.1` for the first candidate and `1.2.0-rc.2` for a
+revised candidate. Reserve `1.2.0` for the verified stable release.
+Record the source commit with each build so a bug report can identify
+the exact code tested.
+
+Check that the app and both installers identify the same candidate and
+that pacman orders it after the previous stable release and before the
+next one. Keep the Arch epoch at `1:`. Leave the stable download links
+in the README and guide unchanged until the release is published.
+
 ## Running the checks
 
 Every change must pass all of these:

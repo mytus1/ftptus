@@ -8,6 +8,20 @@ those benefits while leaving room for clearer feedback.
 
 [Light theme](images/screenshot-light.png) · [Dark theme](images/screenshot-dark.png) · [Large text](images/large-type.png)
 
+## Build history
+
+The [stable 1.1.1 release](https://github.com/mytus1/ftptus/releases/tag/v1.1.1)
+was built from `16651cd`. The local Linux and macOS review builds contain
+the [desktop changes in `fa141b2`](https://github.com/mytus1/ftptus/commit/fa141b29e38102d84b823ff3892fdbd912d79d88)
+but reused the stable version number. The version display alone cannot
+distinguish the review builds from the stable release. On Arch, pacman
+treats the review package as a reinstall of `1:1.1.1-1`. In the review
+build, the header shows the connection type beside the connection status.
+
+The planned first release candidate is **1.2.0-rc.1**. The existing
+installers retain their original labels. The stable **1.2.0** release
+is pending the [remaining platform checks](#what-remains-platform-dependent).
+
 ## Findings and decisions
 
 | Priority | What needed attention | Change and trade-off |

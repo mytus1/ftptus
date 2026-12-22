@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.2.0-rc.1 (planned, unreleased)
+
+The first desktop review builds still report `1.1.1`. The
+[build history](docs/review.md#build-history) explains how to distinguish
+them from the published release. The next candidate will use
+`1.2.0-rc.1`, with `1.2.0` reserved for the verified stable release.
 
 - Switch servers with the keyboard. The connection type stays beside the
   status, even when a long server name has to be shortened.
