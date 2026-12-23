@@ -16,12 +16,15 @@ from PySide6.QtCore import QEvent, QFileInfo, QObject, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
-# ---- spacing: a 4 px grid ------------------------------------------------
-XS, S, M, L, XL, XXL = 4, 8, 12, 16, 24, 32
-RADIUS = 10        # cards and panels
-RADIUS_SM = 6      # buttons, chips, inputs
-BAR_HEIGHT = 8     # progress bars
-ROW_HEIGHT = 34    # roomy rows (cards, menus); file lists use list_row_height()
+# ---- spacing: dense, a 2 px grid -------------------------------------------
+# The room goes to files.  Hairlines separate areas; margins only keep text
+# off an edge.  Heights come from the font (control_height, list_row_height),
+# so larger text still gets the room it needs.
+XS, S, M, L, XL, XXL = 4, 6, 8, 12, 16, 24
+RADIUS = 6         # cards, notes and dialogs' panels
+RADIUS_SM = 4      # buttons, chips, inputs
+BAR_HEIGHT = 6     # progress bars
+SCROLL_BAR = 10    # a scroll bar's gutter; its thumb is 4 px slimmer
 
 # Breeze's own status colours (KDE colour scheme Positive/Neutral/Negative).
 _SUCCESS = QColor(39, 174, 96)
@@ -185,10 +188,17 @@ def font(kind: str = "body") -> QFont:
 
 def list_row_height(font_: QFont | None = None) -> int:
     """The height of one row in a file list: compact and from the font (its
-    height plus 10 px, 29 px with the usual 10 pt font), so every list in the
+    height plus 4 px, 22 px with the usual 10 pt font), so every list in the
     app keeps the same rhythm and grows with a bigger font."""
     fm = QFontMetrics(font_ if font_ is not None else QGuiApplication.font())
-    return max(24, fm.height() + 10)
+    return max(20, fm.height() + 4)
+
+
+def control_height(font_: QFont | None = None) -> int:
+    """The height of a button, a path box or a search box (26 px with the
+    usual 10 pt font): one figure, so a row of them lines up."""
+    fm = QFontMetrics(font_ if font_ is not None else QGuiApplication.font())
+    return max(24, fm.height() + 8)
 
 
 def set_role(widget: QWidget, role: str) -> QWidget:
@@ -224,10 +234,6 @@ QFrame[role="masthead"] {{
     border: none;
     border-bottom: 1px solid {_rgb(c.border)};
 }}
-QLabel[role="app-icon"] {{
-    background: {_rgb(c.primary)};
-    border-radius: 8px;
-}}
 QPushButton[role="server-switch"] {{
     background: {_rgb(c.window)};
     border: 1px solid {_rgb(c.border)};
@@ -240,6 +246,12 @@ QFrame[role="card"] {{
     background: {_rgb(c.surface)};
     border: 1px solid {_rgb(c.border)};
     border-radius: {RADIUS}px;
+}}
+QFrame[role="pane"] {{
+    background: {_rgb(c.surface)};
+    border: none;
+    border-top: 1px solid {_rgb(c.border)};
+    border-bottom: 1px solid {_rgb(c.border)};
 }}
 QFrame[role="card"][hovered="true"] {{ background: {_rgb(c.surface_hover)}; }}
 QFrame[role="panel"] {{
@@ -296,12 +308,12 @@ QPushButton[role="primary"] {{
     color: {_rgb(c.accent_text)};
     border: none;
     border-radius: {RADIUS_SM}px;
-    padding: 7px 20px;
+    padding: 3px 12px;
     font-weight: 600;
 }}
 QPushButton[role="primary"][kbfocus="true"] {{
     border: 2px solid {_rgb(c.text)};
-    padding: 5px 18px;
+    padding: 1px 10px;
 }}
 QPushButton[role="primary"]:hover {{ background: {_rgb(readable_fill(c.primary.lighter(106), c.accent_text))}; }}
 QPushButton[role="primary"]:pressed {{ background: {_rgb(readable_fill(c.primary.darker(112), c.accent_text))}; }}
@@ -314,11 +326,11 @@ QPushButton[role="secondary"] {{
     color: {_rgb(c.text)};
     border: 1px solid {_rgb(c.border)};
     border-radius: {RADIUS_SM}px;
-    padding: 6px 16px;
+    padding: 3px 10px;
 }}
 QPushButton[role="secondary"][kbfocus="true"] {{
     border: 2px solid {_rgb(c.focus)};
-    padding: 5px 15px;
+    padding: 2px 9px;
 }}
 QPushButton[role="secondary"]:hover {{ background: {_rgb(c.surface_hover)}; }}
 QPushButton[role="secondary"]:disabled {{ color: {_rgb(c.muted)}; }}
@@ -327,10 +339,10 @@ QToolButton[role="subtle"], QToolButton[role="chip"] {{
     background: transparent;
     border: none;
     border-radius: {RADIUS_SM}px;
-    padding: 4px 6px;
+    padding: 4px;
     color: {_rgb(c.text)};
 }}
-QToolButton[role="chip"] {{ padding: 4px 8px; }}
+QToolButton[role="chip"] {{ padding: 2px 4px; }}
 QToolButton[role="subtle"]:hover, QToolButton[role="chip"]:hover {{
     background: {_rgb(c.surface_hover)};
 }}
@@ -341,16 +353,57 @@ QToolButton[role="toggle"] {{
     background: transparent;
     border: none;
     border-radius: {RADIUS_SM}px;
-    padding: 4px 6px;
+    padding: 4px;
 }}
 QToolButton[role="toggle"]:hover {{ background: {_rgb(c.surface_hover)}; }}
 QToolButton[role="toggle"]:checked {{ background: {_rgb(c.accent_soft)}; }}
 QToolButton[role="toggle"]:checked:hover {{ background: {_rgb(mix(c.accent_soft, c.text, 0.06))}; }}
+QToolButton[role="tab"] {{
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 3px 6px;
+    color: {_rgb(c.muted)};
+}}
+QToolButton[role="tab"]:hover, QToolButton[role="tab"]:focus {{
+    background: {_rgb(c.surface_hover)};
+    color: {_rgb(c.text)};
+}}
+QToolButton[role="tab"]:checked {{
+    border-bottom: 2px solid {_rgb(c.focus)};
+    color: {_rgb(c.text)};
+    font-weight: 600;
+}}
 QToolButton[role="chip"][current="true"] {{ font-weight: 600; }}
 QToolButton[role="subtle"]:disabled, QToolButton[role="chip"]:disabled {{
     color: {_rgb(c.muted)};
 }}
 QToolButton[role="subtle"]::menu-indicator {{ image: none; width: 0; }}
+{_scroll_bars(c)}"""
+
+
+def _scroll_bars(c: Colors) -> str:
+    """Slim scroll bars everywhere: a rounded thumb in a gutter the colour of
+    what it scrolls, no arrows and no track.  Breeze's own take 21 px, a tenth of a narrow
+    pane.  The thumb stands out at 3:1 and fills the gutter under the pointer."""
+    surfaces = (c.surface, c.window, c.sunken)
+    thumb = next((t for t in (mix(c.surface, c.text, n / 20) for n in range(6, 21))
+                  if min(contrast(t, bg) for bg in surfaces) >= 3.0), c.text)
+    hot = mix(thumb, c.text, 0.35)
+    return f"""
+QScrollBar {{ background: {_rgb(c.surface)}; border: none; margin: 0; }}
+QScrollArea QScrollBar {{ background: {_rgb(c.window)}; }}
+QScrollBar:vertical {{ width: {SCROLL_BAR}px; }}
+QScrollBar:horizontal {{ height: {SCROLL_BAR}px; }}
+QScrollBar::handle {{ background: {_rgb(thumb)}; border-radius: 3px; margin: 2px; }}
+QScrollBar::handle:vertical {{ min-height: 28px; }}
+QScrollBar::handle:horizontal {{ min-width: 28px; }}
+QScrollBar::handle:hover, QScrollBar::handle:pressed {{
+    background: {_rgb(hot)}; border-radius: 4px; margin: 1px;
+}}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QAbstractScrollArea::corner {{ background: transparent; border: none; }}
 """
 
 

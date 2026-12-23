@@ -51,11 +51,12 @@ from ..humanize import friendly_date, friendly_size
 from ..sftp import Listing, RemoteEntry
 from . import keys
 from .theme import (
-    L, M, RADIUS_SM, S, XL, XS, colors, contrast, font, list_row_height, mix, set_role,
+    L, M, RADIUS_SM, S, XL, XS, colors, contrast, control_height, font, list_row_height, mix,
+    set_role,
 )
 from .widgets import (
-    OWN_HIGHLIGHT, Card, IconButton, SecondaryButton, Spinner, Splitter, icon, label,
-    let_go, plain_tooltip,
+    OWN_HIGHLIGHT, Card, IconButton, PaneTitle, SecondaryButton, Spinner, Splitter, icon, label,
+    let_go, paint_entry_icon, plain_tooltip,
 )
 
 __all__ = ["BrowserPanel", "FileList", "FolderTree", "REMOTE_ENTRIES_MIME"]
@@ -79,14 +80,13 @@ _CELL_FLAGS = Qt.ItemIsEnabled | Qt.ItemNeverHasChildren
 
 _PENDING_TTL = 30.0      # an unanswered listing request may be re-sent after this
 _HISTORY = 50            # how far Back remembers
-_FIELD_HEIGHT = 34       # path box and filter box
 _FILTER_DELAY = 120      # ms of quiet typing before the search box filters
 _ANCESTOR_IDLE = 1200    # ms of nothing happening before listing a folder above
 _EXPAND_DELAY = 700      # ms a drag hovers a tree folder before it opens
 _FEW_ROWS = 24           # up to this many changed rows are repainted one by one
-_CHIP_MAX = 220          # widest a breadcrumb chip gets before it is shortened
+_CHIP_MAX = 200          # widest a breadcrumb chip gets before it is shortened
 _NAME_MIN = 150          # Name never gets narrower than this by itself
-_OPEN_W = 40             # the folder › column (narrower, _OPEN_NARROW, when names need room)
+_OPEN_W = 28             # the folder › column (narrower, _OPEN_NARROW, when names need room)
 _GRIP = 5                # how close to a column edge a press grabs it for resizing
 _TREE_INDENT = 14
 _KEYBOARD_REASONS = (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
@@ -222,13 +222,16 @@ def _indicator_size(style: QStyle) -> QSize:
                  style.pixelMetric(QStyle.PM_IndicatorHeight) or 18)
 
 
+_ROW_ICON = 18           # a file or folder's icon in a list row
+
+
 def _name_geometry(cell: QRect, indicator: QSize) -> tuple[QRect, QRect, int]:
     """Tick box, icon and text start inside a Name cell (rows and header agree)."""
-    check = QRect(cell.left() + XS + 10,
+    check = QRect(cell.left() + M,
                   cell.top() + (cell.height() - indicator.height()) // 2,
                   indicator.width(), indicator.height())
-    size = 24     # Breeze's colourful folder starts here; smaller sizes are line art
-    icon_rect = QRect(check.right() + 1 + 9, cell.top() + (cell.height() - size) // 2,
+    size = _ROW_ICON
+    icon_rect = QRect(check.right() + 1 + S, cell.top() + (cell.height() - size) // 2,
                       size, size)
     return check, icon_rect, icon_rect.right() + 1 + S
 
@@ -271,7 +274,8 @@ def row_fill(c, ticked: bool, hovered: bool, dropping: bool = False) -> QColor |
 _NAME_ROOMY = 280        # what Name asks for when there are no names to measure
 _NAME_CAP = 560          # the most room Name asks for, however long the names are
 _NAME_KEEP_DATE = 300    # Name short of room and narrower than this even with short dates: no Modified
-_OPEN_NARROW = 24        # the › column when names are short of room
+_OPEN_NARROW = 20        # the › column when names are short of room
+PATH_ROOM = 330          # the path row's room beside the pane's name; less, and only its icon shows
 TREE_ROOM = 320          # the server list's Name below this: the folder tree steps aside
 
 
@@ -834,7 +838,7 @@ class _ListDelegate(QStyledItemDelegate):
             check, icon_rect, text_x = _name_geometry(cell, _indicator_size(view.style()))
             _draw_check(painter, view, check, model.check_state(entry),
                         hover=view.box_hover_row() == index.row())
-            _entry_icon(entry).paint(painter, icon_rect)
+            paint_entry_icon(painter, _entry_icon(entry), icon_rect, entry.is_dir)
             text_rect = QRect(text_x, cell.top(), max(0, cell.right() - text_x - S), cell.height())
             painter.setPen(c.text)
             painter.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft,
@@ -857,14 +861,14 @@ class _ListDelegate(QStyledItemDelegate):
             if view.open_hover_row() == index.row():
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(mix(c.surface_hover, c.text, 0.10))
-                r = min(13.0, ow / 2 - 1)
+                r = min(9.0, ow / 2 - 1)
                 painter.drawEllipse(center, r, r)
                 tone = c.text
             elif view.folder_hover_row() == index.row():
                 tone = c.text          # the whole row opens it
             else:
                 tone = c.muted
-            _chevron(painter, center, 4.5, tone, "right", 1.6)
+            _chevron(painter, center, 4, tone, "right", 1.5)
         painter.restore()
 
 
@@ -947,7 +951,7 @@ class _TickHeader(QHeaderView):
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
         p = QPainter(self.viewport())
-        p.fillRect(QRect(XS, self.height() - 1, self.viewport().width() - 2 * XS, 1),
+        p.fillRect(QRect(0, self.height() - 1, self.viewport().width(), 1),
                    colors(self.palette()).border)
         p.end()
 
@@ -1222,8 +1226,8 @@ class FileList(QTreeView):
     def drawRow(self, painter: QPainter, option, index) -> None:  # noqa: N802
         row = index.row()
         c = colors(self.palette())
-        r = QRectF(XS, option.rect.top() + 1, self.viewport().width() - 2 * XS,
-                   option.rect.height() - 2)
+        r = QRectF(2, option.rect.top(), self.viewport().width() - 4,
+                   option.rect.height() - 1)
         dropping = row == self._drop_row
         fill = self.row_fill(row, c)
         painter.save()
@@ -1544,17 +1548,29 @@ class _TreeDelegate(QStyledItemDelegate):
         return QSize(super().sizeHint(option, index).width(), self._tree.row_height())
 
     def paint(self, painter: QPainter, option, index) -> None:
-        super().paint(painter, option, index)
+        # By hand: the style moves shortened and bold names sideways by a few
+        # pixels, so a folder's subfolders didn't line up.
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        icon_rect = QRect(opt.rect.left() + 2, 0, _ROW_ICON, _ROW_ICON)
+        icon_rect.moveTop(opt.rect.center().y() + 1 - _ROW_ICON // 2)
+        left = opt.rect.left() + 2
+        if not opt.icon.isNull():
+            paint_entry_icon(painter, opt.icon, icon_rect,
+                             index.data(KIND_ROLE) in ("folder", "top")
+                             and index.data(PATH_ROLE) != "/")
+            left = icon_rect.right() + 1 + S
+        room = QRect(left, opt.rect.top(), opt.rect.right() - XS - left, opt.rect.height())
+        painter.save()
+        painter.setFont(opt.font)
+        painter.setPen(opt.palette.color(QPalette.Text))
+        painter.drawText(room, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine,
+                         QFontMetrics(opt.font).elidedText(opt.text, Qt.ElideMiddle, room.width()))
+        painter.restore()
         path = index.data(PATH_ROLE)
         if not path or path == "/" or path != self._tree.start_path():
             return
         # The start folder: a small badge on its folder icon.
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        style = self._tree.style()
-        icon_rect = style.subElementRect(QStyle.SE_ItemViewItemDecoration, opt, self._tree)
-        if not icon_rect.isValid():
-            return
         c = colors(self._tree.palette())
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
@@ -2155,8 +2171,8 @@ class FolderTree(QTreeWidget):
         kind = index.data(KIND_ROLE)
         if kind != "loading":
             c = colors(self.palette())
-            r = QRectF(XS, option.rect.top() + 1, self.viewport().width() - 2 * XS,
-                       option.rect.height() - 2)
+            r = QRectF(2, option.rect.top(), self.viewport().width() - 4,
+                       option.rect.height() - 1)
             path = index.data(PATH_ROLE)
             current = kind in ("top", "folder") and path == self.current_path
             hovered = index.internalId() == self._hover_id
@@ -2194,16 +2210,16 @@ class _Field(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WA_Hover)
-        self.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
+        self.setFixedHeight(control_height(self.font()))
         self.body = QHBoxLayout(self)
-        self.body.setContentsMargins(XS + 2, 2, XS, 2)
+        self.body.setContentsMargins(XS, 1, XS, 1)
         self.body.setSpacing(XS)
         QApplication.instance().focusChanged.connect(self._focus_moved)
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
         if event.type() == QEvent.FontChange:
-            self.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
+            self.setFixedHeight(control_height(self.font()))
 
     def _holds(self, widget) -> bool:
         return widget is not None and (widget is self or self.isAncestorOf(widget))
@@ -2259,6 +2275,7 @@ class _PathEdit(QLineEdit):
 
 class _FilterEdit(QLineEdit):
     leave_down = Signal()    # Down / Enter: carry on in the list
+    room_changed = Signal()  # in use or not: a narrow pane shares its row again
 
     def __init__(self) -> None:
         super().__init__()
@@ -2269,6 +2286,18 @@ class _FilterEdit(QLineEdit):
         self.setClearButtonEnabled(True)
         self.addAction(_themed("search", "edit-find"), QLineEdit.LeadingPosition)
         self.setPlaceholderText("Search this folder")
+        self.textChanged.connect(self.room_changed)
+
+    def in_use(self) -> bool:
+        return self.hasFocus() or bool(self.text())
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        super().focusInEvent(event)
+        self.room_changed.emit()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        super().focusOutEvent(event)
+        self.room_changed.emit()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -2290,9 +2319,11 @@ class _FilterEdit(QLineEdit):
         super().keyPressEvent(event)
 
 
-_FILTER_MIN = 72         # the search box gives way down to this (its magnifier and a word)…
-_FILTER_MAX = 240        # …from this, before the current folder's breadcrumb is cut
-_CRUMB_SEP = 16
+_FILTER_MIN = 28         # the search box gives way down to this (its magnifier alone)…
+_FILTER_MAX = 170        # …from this, before the current folder's breadcrumb is cut
+_FILTER_WORDS = 90       # …but it is never a magnifier with an empty stub beside it
+_FILTER_USED = 120       # …but keeps this much while it is being used
+_CRUMB_SEP = 12
 
 
 def crumbs_needed_width(chips: list[QToolButton], more: QToolButton) -> int:
@@ -2326,9 +2357,14 @@ def fit_filter_to_path(loc: "_Field", filter_box: QWidget, crumbs_need: int,
         return
     m = loc.body.contentsMargins()
     room = avail - crumbs_need - m.left() - m.right()
+    edit = filter_box.findChild(_FilterEdit)
+    if edit is not None and edit.in_use():
+        lo = max(lo, _FILTER_USED)
     width = max(lo, min(hi, room))
-    if filter_box.maximumWidth() != width:
-        filter_box.setMaximumWidth(width)
+    if width < _FILTER_WORDS and lo < width:
+        width = lo              # no room for a word: just the magnifier, and more path
+    if not filter_box.minimumWidth() == filter_box.maximumWidth() == width:
+        filter_box.setFixedWidth(width)
 
 
 class _CrumbStrip(QWidget):
@@ -2343,7 +2379,7 @@ class _CrumbStrip(QWidget):
         self.setCursor(Qt.IBeamCursor)
         self.setToolTip(f"Click to type or paste a location ({keys.current().location_text})")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.setMinimumWidth(80)
+        self.setMinimumWidth(48)
         self.setAcceptDrops(True)        # a breadcrumb takes files to upload into it
         self.drops = None                # BrowserPanel's drop handling
         self._drop_chip: QToolButton | None = None
@@ -2404,7 +2440,7 @@ class _CrumbStrip(QWidget):
             return
         for chip in chips:
             self._fit(chip, _CHIP_MAX)
-        sep_w = 16
+        sep_w = _CRUMB_SEP
         avail = self.width() - 2 * XS
         widths = [chip.sizeHint().width() for chip in chips]
         more_w = self._more.sizeHint().width()
@@ -2565,7 +2601,7 @@ class _LocationBar(_Field):
         self.edit.setToolTip("Press Enter to go there, Esc to cancel")
         self._stack.addWidget(self.crumbs)
         self._stack.addWidget(self.edit)
-        self.body.setContentsMargins(XS, 1, XS, 1)
+        self.body.setContentsMargins(2, 1, 2, 1)
         self.body.addWidget(self._stack)
         self.crumbs.chip_clicked.connect(self.navigate.emit)
         self.crumbs.edit_requested.connect(self.start_editing)
@@ -2740,8 +2776,8 @@ class _StatePage(QWidget):
 
     action_clicked = Signal()
 
-    _ICON = 56
-    _SPIN = 28
+    _ICON = 48
+    _SPIN = 24
     _MINI = 16
     _TITLE_W = 520
     _TEXT_W = 440
@@ -2809,7 +2845,7 @@ class _StatePage(QWidget):
         if action:
             self.button.setText(action)
             set_role(self.button, "primary" if primary else "secondary")
-            self.button.setMinimumHeight(34 if primary else 32)
+            self.button.setMinimumHeight(control_height())
         self._relayout()
 
     # -- layout ----------------------------------------------------------------
@@ -3138,6 +3174,8 @@ class BrowserPanel(QWidget):
         self._split.setSizes([side, max(1, total - side)])
 
     def _fit_path_row(self) -> None:
+        self.pane_title.set_compact(self.width() < self.pane_title.full_width() + PATH_ROOM)
+        self.layout().activate()
         fit_filter_to_path(self._loc, self._filter_box, self._loc.crumbs.needed_width())
 
     # ---- the folder tree: shown, hidden, or out of the way ---------------------------
@@ -3232,12 +3270,16 @@ class BrowserPanel(QWidget):
     def _build(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(S)
+        outer.setSpacing(0)
 
-        # path bar, over the tree and the list alike
+        # One row over the tree and the list alike: whose files these are,
+        # where in them, and the search.
         bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(XS)
+        bar.setContentsMargins(S, XS, S, XS)
+        bar.setSpacing(2)
+        self.pane_title = PaneTitle("Server", ("network-server", "folder-remote",
+                                               "network-workgroup"))
+        bar.addWidget(self.pane_title)
         # Show or hide the folder tree (remembered; see set_tree_wanted).
         self._btn_tree = IconButton(_themed("view-sidetree", "sidebar-show-symbolic",
                                             "view-split-left-right"), "Hide folders")
@@ -3255,7 +3297,7 @@ class BrowserPanel(QWidget):
         self._filter_box.setMinimumWidth(_FILTER_MIN)
         self._filter_box.setMaximumWidth(_FILTER_MAX)
         self._filter = _FilterEdit()
-        self._filter_box.body.setContentsMargins(2, 1, XS, 1)
+        self._filter_box.body.setContentsMargins(1, 1, 1, 1)
         self._filter_box.body.addWidget(self._filter)
         self._btn_refresh = IconButton(_themed("view-refresh"), "Refresh (F5)")
         self._btn_refresh.setAccessibleName("Refresh")
@@ -3264,7 +3306,7 @@ class BrowserPanel(QWidget):
         spin_holder = QWidget()
         sh = QHBoxLayout(spin_holder)
         sh.setContentsMargins(0, 0, 0, 0)
-        self._spinner = Spinner(18)
+        self._spinner = Spinner(16)
         self._spinner.setToolTip("Refreshing…")
         sh.addWidget(self._spinner, 0, Qt.AlignCenter)
         self._refresh_slot.addWidget(spin_holder)
@@ -3272,9 +3314,9 @@ class BrowserPanel(QWidget):
         bar.addWidget(self._btn_tree)
         bar.addWidget(self._btn_back)
         bar.addWidget(self._btn_up)
-        bar.addSpacing(XS)
+        bar.addSpacing(2)
         bar.addWidget(self._loc, 1)
-        bar.addSpacing(XS)
+        bar.addSpacing(2)
         bar.addWidget(self._filter_box, 0)
         bar.addWidget(self._refresh_slot)
         outer.addLayout(bar)
@@ -3284,13 +3326,14 @@ class BrowserPanel(QWidget):
         outer.addWidget(self._banner)
 
         # the tree and the list share one card: one pane, a hairline between
-        self._card = card = Card(padding=XS, spacing=0)
+        self._card = card = Card(padding=0, spacing=0)
         self._split = Splitter(Qt.Horizontal,
                                tooltip="Drag to make the folder tree wider or narrower")
+        set_role(card, "pane")
         self._split.setChildrenCollapsible(False)
-        self._split.setHandleWidth(9)
+        self._split.setHandleWidth(5)
         self.tree = FolderTree()
-        self.tree.setMinimumWidth(150)
+        self.tree.setMinimumWidth(130)
         self._stack = QStackedWidget()
         self.table = FileList(self._model)
         self._state = _StatePage()
@@ -3353,6 +3396,7 @@ class BrowserPanel(QWidget):
             lambda: (self.table if self.table.isVisible() else self.tree).setFocus(Qt.OtherFocusReason))
         self._filter.textChanged.connect(self._on_filter)
         self._filter.leave_down.connect(self._focus_list)
+        self._filter.room_changed.connect(self._fit_path_row)
         self._state.action_clicked.connect(self._on_state_action)
         self._banner.retry.connect(self.refresh)
 

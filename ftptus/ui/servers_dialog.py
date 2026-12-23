@@ -41,7 +41,7 @@ class ServersDialog(QDialog):
         self.settings = settings
         self._transfers_for = transfers_for or (lambda entry: 0)
         self.setWindowTitle("Servers")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(320)
 
         lay = QVBoxLayout(self)
         lay.setSpacing(M)

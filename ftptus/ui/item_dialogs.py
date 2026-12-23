@@ -31,6 +31,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBox
 
 from ..remote_ops import name_problem, shown
 from .onboarding import _ErrorLabel, _FriendlyDialog, _paragraph, _quiet
+from . import theme
 from .theme import RADIUS_SM, S, XS, colors, font, readable_fill
 from .widgets import ElidedLabel, PrimaryButton, SecondaryButton, icon, label
 
@@ -57,7 +58,7 @@ class DangerButton(QPushButton):
         super().__init__(text, parent)
         self.setProperty("role", "primary")      # shape, padding and focus ring
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(34)
+        self.setMinimumHeight(theme.control_height())
         self._sheet = ""
         self._recolour()
 
@@ -110,7 +111,7 @@ class NameDialog(_FriendlyDialog):
 
         caption = label("Name", "strong")
         self.edit = QLineEdit(name)
-        self.edit.setMinimumHeight(34)
+        self.edit.setMinimumHeight(theme.control_height())
         self.edit.setAccessibleName("Name")
         self.edit.setMaxLength(1024)
         caption.setBuddy(self.edit)

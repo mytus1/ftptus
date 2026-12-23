@@ -9,7 +9,7 @@ import shiboken6
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QObject, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSplitter,
     QSplitterHandle, QStyle, QToolButton, QVBoxLayout, QWidget,
@@ -173,6 +173,79 @@ class TransferTarget(ElidedLabel):
         self.show()
 
 
+_SCALED: dict[tuple, QPixmap] = {}
+
+
+def paint_entry_icon(p: QPainter, ic: QIcon, rect: QRect, folder: bool) -> None:
+    """A row's icon.  Breeze draws a folder this small as a grey outline, so
+    folders are its colourful one scaled down: folders and files are told
+    apart at a glance.  Scaled once per icon, theme and screen."""
+    if not folder:
+        inner = QRect(0, 0, 16, 16)
+        inner.moveCenter(rect.center())
+        ic.paint(p, inner)
+        return
+    dpr = p.device().devicePixelRatioF()
+    key = (ic.cacheKey(), QIcon.themeName(), QGuiApplication.palette().cacheKey(),
+           rect.width(), dpr)
+    pm = _SCALED.get(key)
+    if pm is None:
+        if len(_SCALED) > 32:
+            _SCALED.clear()
+        side = round(rect.width() * dpr)
+        pm = ic.pixmap(QSize(48, 48), dpr)
+        pm = pm.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        pm.setDevicePixelRatio(dpr)
+        _SCALED[key] = pm
+    p.drawPixmap(rect.topLeft(), pm)
+
+
+class PaneTitle(QWidget):
+    """Whose files a pane shows ("[icon] Server"), at the start of its path
+    row.  Short of room only the icon stays; the name is still its tooltip
+    and what a screen reader says."""
+
+    def __init__(self, text: str, icon_names: tuple[str, ...],
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._names = icon_names
+        self._compact = False
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(XS, 0, S, 0)
+        lay.setSpacing(S)
+        self.icon_label = QLabel()
+        self.icon_label.setFixedSize(16, 16)
+        self.title = label(text, "strong")
+        lay.addWidget(self.icon_label, 0, Qt.AlignVCenter)
+        lay.addWidget(self.title, 0, Qt.AlignVCenter)
+        self.setAccessibleName(text)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        self._draw_icon()
+
+    def full_width(self) -> int:
+        """How wide it is with its name."""
+        return XS + 16 + S + self.title.sizeHint().width() + S
+
+    def is_compact(self) -> bool:
+        return self._compact
+
+    def set_compact(self, on: bool) -> None:
+        if on != self._compact:
+            self._compact = on
+            self.title.setVisible(not on)
+            self.setToolTip(self.title.text() if on else "")
+
+    def _draw_icon(self) -> None:
+        self.icon_label.setPixmap(icon(*self._names).pixmap(QSize(16, 16),
+                                                            self.devicePixelRatioF()))
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().changeEvent(event)
+        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange) \
+                and hasattr(self, "icon_label"):
+            self._draw_icon()
+
+
 class Card(QFrame):
     """A rounded surface.  `hoverable` lightens it under the pointer."""
 
@@ -183,7 +256,8 @@ class Card(QFrame):
         self._hoverable = hoverable
         self.setProperty("hovered", False)
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(padding, padding - 2, padding, padding - 2)
+        edge = max(0, padding - 2)
+        self.body.setContentsMargins(padding, edge, padding, edge)
         self.body.setSpacing(spacing)
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -212,7 +286,7 @@ class Note(QFrame):
                  parent: QWidget | None = None, rich: bool = False) -> None:
         super().__init__(parent)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(M, S, M, S)
+        lay.setContentsMargins(M, XS, M, XS)
         lay.setSpacing(S)
         self._icon = QLabel()
         self._icon.setFixedSize(18, 18)
@@ -268,7 +342,7 @@ class Toast(Note):
         super().__init__("", "info", parent)
         self.setAttribute(Qt.WA_StyledBackground)
         lay = self.layout()
-        lay.setContentsMargins(M, S, XS, S)
+        lay.setContentsMargins(M, XS, XS, XS)
         self.action = QPushButton()
         set_role(self.action, "toast-action")
         self.action.setCursor(Qt.PointingHandCursor)
@@ -425,7 +499,7 @@ class PrimaryButton(QPushButton):
         self.setCursor(Qt.PointingHandCursor)
         if icon_ is not None:
             self.setIcon(icon_)
-        self.setMinimumHeight(34)
+        self.setMinimumHeight(theme.control_height())
 
 
 def choose_folder(parent: QWidget | None, title: str, start: str) -> str:
@@ -504,7 +578,7 @@ class SecondaryButton(QPushButton):
         self.setCursor(Qt.PointingHandCursor)
         if icon_ is not None:
             self.setIcon(icon_)
-        self.setMinimumHeight(32)
+        self.setMinimumHeight(theme.control_height())
 
 
 class IconButton(QToolButton):
@@ -515,7 +589,7 @@ class IconButton(QToolButton):
         super().__init__(parent)
         set_role(self, "subtle")
         self.setIcon(icon_)
-        self.setIconSize(QSize(18, 18))
+        self.setIconSize(QSize(16, 16))
         self.setToolTip(tooltip)
         self.setAccessibleName(text or tooltip)
         self.setCursor(Qt.PointingHandCursor)
@@ -527,9 +601,12 @@ class IconButton(QToolButton):
 
 # ---- status ---------------------------------------------------------------
 class StatusPill(QWidget):
-    """A rounded pill with a coloured dot (or spinner) and a short phrase.
+    """A coloured dot (or spinner) and a short phrase.
 
     kinds: ok (green), busy (spinner), warn (orange), error (red), idle (grey)
+
+    set_compact(True) keeps only the dot while all is well ("ok"); anything
+    that needs reading keeps its words.
     """
 
     def __init__(self, text: str = "", kind: str = "idle",
@@ -538,6 +615,7 @@ class StatusPill(QWidget):
         self._text = text
         self._kind = kind
         self._angle = 0
+        self._compact = False
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._spin)
@@ -552,11 +630,23 @@ class StatusPill(QWidget):
             self._timer.start()
         else:
             self._timer.stop()
-        self.updateGeometry()
-        self.update()
+        self._sync_words()
 
     def text(self) -> str:
         return self._text
+
+    def set_compact(self, on: bool) -> None:
+        if on != self._compact:
+            self._compact = on
+            self._sync_words()
+
+    def _sync_words(self) -> None:
+        self.setToolTip("" if self.shows_words() else self._text)
+        self.updateGeometry()
+        self.update()
+
+    def shows_words(self) -> bool:
+        return not (self._compact and self._kind == "ok")
 
     def kind(self) -> str:
         return self._kind
@@ -576,7 +666,8 @@ class StatusPill(QWidget):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         fm = self.fontMetrics()
-        return QSize(fm.horizontalAdvance(self._text) + 40, max(28, fm.height() + 12))
+        words = fm.horizontalAdvance(self._text) + S + 2 if self.shows_words() else 0
+        return QSize(words + 12 + 2 * XS, theme.control_height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return self.sizeHint()
@@ -587,23 +678,22 @@ class StatusPill(QWidget):
                 "busy": c.accent, "idle": c.muted}.get(self._kind, c.muted)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(Qt.NoPen)
-        p.setBrush(c.tint(tone, 0.20))
-        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        cy = r.center().y()
+        cy = self.height() / 2
         if self._kind == "busy":
-            pen = QPen(tone, 2.2)
+            pen = QPen(tone, 2)
             pen.setCapStyle(Qt.RoundCap)
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
-            p.drawArc(QRectF(10, cy - 6, 12, 12), -self._angle * 16, 270 * 16)
+            p.drawArc(QRectF(XS + 1, cy - 5, 10, 10), -self._angle * 16, 270 * 16)
         else:
+            p.setPen(Qt.NoPen)
             p.setBrush(tone)
-            p.drawEllipse(QRectF(12, cy - 4.5, 9, 9))
-        p.setPen(c.text)
-        p.drawText(QRectF(30, 0, r.width() - 38, r.height()),
-                   Qt.AlignVCenter | Qt.AlignLeft, self._text)
+            p.drawEllipse(QRectF(XS + 2, cy - 4, 8, 8))
+        if self.shows_words():
+            x = XS + 12 + S
+            p.setPen(c.text)
+            p.drawText(QRectF(x, 0, self.width() - x, self.height()),
+                       Qt.AlignVCenter | Qt.AlignLeft, self._text)
         p.end()
 
 
@@ -845,7 +935,7 @@ class EmptyState(QWidget):
         self._spinner.setVisible(busy)
         self._icon.setVisible(not busy and icon_ is not None)
         if icon_ is not None:
-            self._icon.setPixmap(icon_.pixmap(56, 56))
+            self._icon.setPixmap(icon_.pixmap(48, 48))
         self.title.setText(title)
         self.message.setText(message)
         self.message.setVisible(bool(message))

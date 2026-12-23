@@ -663,8 +663,8 @@ def welcome_checks() -> None:
             return False
 
         # The geometry _JourneyArt.paintEvent uses.
-        r_top, radius = 0.5, 38
-        cy = r_top + 20 + radius
+        r_top, radius = 0.5, 26
+        cy = r_top + 12 + radius
         gap = min(132.0, (art.width() - 1) / 4)
         mid_x = (art.width() - 1) / 2 + 0.5
         x0, x1 = mid_x - gap + radius + 14, mid_x + gap - radius - 14

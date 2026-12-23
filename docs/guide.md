@@ -1,6 +1,6 @@
 # The FTPtus guide
 
-This guide describes the desktop review branch. For the published build,
+This guide describes the coming 1.2.0. For the current release,
 see the [1.1.1 guide](https://github.com/mytus1/ftptus/blob/v1.1.1/docs/guide.md).
 The [README](../README.md) gives a short overview.
 
@@ -43,9 +43,9 @@ sudo pacman -U ~/Downloads/ftptus-1.1.1.1-1-any.pkg.tar.zst
 **macOS:** see [macOS](#macos).
 
 **Building it yourself.** On Arch or CachyOS, build the package from a copy
-of this repository and install it. The clone below uses the default
-branch. To work on the reviewed changes, use the
-[development checkout](review.md#resume-here) instead.
+of this repository and install it. This builds the latest code, currently
+the 1.2.0 release candidate. For the released version, run
+`git checkout v1.1.1` in the copy before building.
 
 ```bash
 sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel python-pyftpdlib python-pyopenssl namcap
@@ -155,7 +155,7 @@ installing the package, or the launcher keeps starting the checkout.
      can trust the new one or not.
 
 4. **Remembering the password.** When a password is asked for, **Remember
-   on this computer** starts unchecked in the review build. Published
+   on this computer** starts unchecked in 1.2.0. Published
    1.1.1 selects it when a password store is available. Leave it ticked
    only if you want to save the password. Previously saved passwords
    still work.
@@ -195,7 +195,13 @@ ssh-copy-id -p 22 user@sftp.example.com
 
 The thin lines between the two panes, above Transfers and between the
 folder tree and the file list can be dragged to share the room
-differently; each one turns into a thicker bar under the pointer.
+differently; each one turns into a thicker bar under the pointer. Until you
+move the line above Transfers, that list is as tall as what's in it.
+
+The window can be any shape. Tall and narrow, the two panes and Transfers
+sit one above the other. Low and very wide, all three are side by side. In
+a small window you see one at a time and pick it with the tabs **This
+computer**, **Server** and **Transfers**.
 
 The **☰** menu has: **Servers** (switch, **Add a server…**, **Edit
 servers…**), **Connection settings…** (the details of the server in use),
@@ -220,16 +226,17 @@ Both panes work the same way:
   can hide **Modified** and then **Size** to keep names readable. Widen
   the pane to bring them back, or point at a file to check its size.
 
-**This computer.** The button at the right of the "This computer" title
-names the place you're in. It lists your Downloads folder, your home
+**This computer.** The **This computer** button at the start of the path
+row (just its icon in a narrow pane) lists your Downloads folder, your home
 folder, Desktop and Documents, recent folders, your drives with their free
-space, and **Choose another folder…**. Finished downloads appear in the list by
+space, and **Choose another folder…**. The free space on the open folder's
+drive is at the bottom left while nothing is ticked. Finished downloads appear in the list by
 themselves. If an external drive is unplugged, the pane says so and offers
 a way back.
 
 **The server.** The folder tree starts at `/` and is opened down to the
 folder you start in, which is marked. One click in the tree opens a folder.
-The button at the start of the path row hides or shows the tree; it also
+The button beside **Server** hides or shows the tree; it also
 steps aside by itself when the window is too narrow for the names.
 
 ### Ticking
@@ -318,7 +325,10 @@ The columns are **Name** (with ↓ for a download, ↑ for an upload),
 **Status**, a progress bar, **Size** ("2.4 of 6.2 GB"), **Speed**, **Time
 left** and **To** (a folder on this computer, or a folder on the server).
 Right-click the column titles to show or hide columns, go back to **Queue
-order** or reset them.
+order** or reset them. When the list is too narrow for all of them, **To**,
+**Size**, **Time left**, **Speed** and **Progress** step aside in that order
+and come back when there's room. Without **Progress**, **Status** shows the
+percentage. Details and the row's tooltip always have everything.
 
 A folder you download has an arrow (›) at the start of its row: click it,
 or press `→`, to see every file in the folder, each on its own row with
@@ -558,18 +568,18 @@ such names as one, and any other drive to keep them apart.
 ## Settings
 
 Open Settings with the **Settings** button in the header, **☰ › Settings…** or
-`Ctrl+,`. The top card shows the server in use, with **Change…** to edit
-its details. Changes apply to transfers started, resumed or tried again
+`Ctrl+,`. The first row shows the server in use, with **Change…** to edit
+its details. Point at an option to read what it does. Changes apply to transfers started, resumed or tried again
 after you save them.
 
 | Setting | Default | Choices | What it does |
 | --- | --- | --- | --- |
 | Transfers at the same time | One at a time | 1 to 4 | How many downloads and uploads run at once; the rest wait their turn |
-| Show a notification when a transfer finishes | On | on, off | A desktop notification when a transfer finishes or couldn't finish (needs `libnotify`) |
+| Notify me when a transfer finishes | On | on, off | A desktop notification when a transfer finishes or couldn't finish (needs `libnotify`) |
 | Appearance | Follow the desktop | Follow the desktop, Light, Dark | Also under **☰ › Appearance** |
 | **Advanced:** Connections per file | 16 | 1 to 64 | Downloads only: how many parts of each file are fetched at once |
 | **Advanced:** Files at once inside a folder | 2 | 1 to 16 | How many of a folder's files go side by side, downloading or uploading |
-| **Advanced:** Preparation folder for Windows-formatted drives | `~/.cache/ftptus/staging` | a disk, or **Browse…** | Where downloads for NTFS, exFAT and FAT drives are prepared; warns if you pick a Windows-formatted disk or one held in memory |
+| **Advanced:** Preparation folder | `~/.cache/ftptus/staging` | a disk, or **Browse…** | Where downloads for NTFS, exFAT and FAT drives are prepared; warns if you pick a Windows-formatted disk or one held in memory |
 | **Advanced:** Detailed logs for troubleshooting | Off | on, off | Writes much more into each transfer's technical log (lftp's `debug 8`): every FTP command and reply, and ssh's messages for SFTP; the password is always hidden |
 
 If many desktop notifications are waiting, the app combines them into
@@ -1155,7 +1165,7 @@ logout, and macOS's question whether FTPtus may reach devices on your
 local network (answer Allow, or a server on your own network can't be
 reached; change it in **System Settings › Privacy & Security › Local
 Network**). See the [native checklist](macos-port.md#native-checks)
-for checks still needed on the review build.
+for checks still needed before 1.2.0.
 
 ## Not in this version
 

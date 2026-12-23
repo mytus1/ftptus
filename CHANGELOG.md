@@ -8,6 +8,16 @@ version use `1.2.0rc1`, which sorts after 1.1.1 and before 1.2.0. The
 earlier desktop review builds still report `1.1.1`. The
 [build history](docs/review.md#build-history) explains how to tell them apart.
 
+- **A denser window.** At 1440×860 each pane shows about twice as many
+  files. The app name and pane title rows, the frames and the wide margins
+  are gone, rows and buttons are slimmer, and scroll bars take half the room.
+  Transfers is only as tall as what's in it.
+- **Any window shape, down to 340×300.** Tall and narrow windows put the panes
+  one above the other, low and wide ones put everything side by side, and
+  small ones show one part at a time with tabs. Transfers hides its least
+  needed columns instead of scrolling sideways.
+- **Settings is one short form** with every option in view, including
+  Advanced. Explanations are in the tooltips. The other dialogs are smaller too.
 - Switch servers with the keyboard. The connection type stays beside the
   status, even when a long server name has to be shortened.
 - See the destination beside Upload or Download when there's room. Pause,

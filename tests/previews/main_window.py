@@ -2,8 +2,8 @@
 
 Screenshots: "This computer" beside the server over the transfers (downloads
 and uploads), light and dark, at 900×640, 1000×640, 1100×760, 1280×720,
-1440×900 and 2560×1440, connected, idle and failed; the notice over the
-panes; the empty Transfers list kept small; the "already on the server"
+1440×900 and 2560×1440, connected, idle and failed; tall, small and low
+windows; the notice over the panes; the empty Transfers list kept small; the "already on the server"
 question (one clash, several, a folder); drag and drop both ways; the
 ☰ › Appearance switch.
 
@@ -16,8 +16,11 @@ its slots:
     size, and at 1440 px every sample name shown whole (no "…"), measured in
     Noto Sans 10's text widths (another font is scaled to it); the server
     pane gets most of the width, the folder tree steps aside when narrow;
-  * a notice never moves anything; an empty Transfers list stays small
-    until something is added; a moved splitter is kept; the window fits
+  * the window's shape: side by side, one above the other, one at a time with
+    tabs, or all three beside each other; nothing clipped in any of them, and
+    the splitters come back as they were;
+  * a notice never moves anything; an empty Transfers list stays small,
+    then is as tall as what's in it; a moved splitter is kept; the window fits
     half of a 1920 px screen; Tab goes header → This computer → server →
     Transfers;
   * downloads go into the folder open in "This computer", never overwrite
@@ -29,7 +32,7 @@ its slots:
   * reconnecting keeps the folder and Back; another server resets the
     browser and forgets the password; news from a replaced connection is
     dropped but a direct call never is;
-  * ☰ › Appearance switches live, is remembered, and the header logo follows;
+  * ☰ › Appearance switches live, and is remembered;
   * the problem banner escapes what it quotes and is said once; quitting
     commits removals behind Undo, stops transfers, then saves.
 """
@@ -63,6 +66,13 @@ problems: list[str] = []
 SERVER = "/srv/files"
 COMPUTER = SANDBOX / "computer"
 make_computer(COMPUTER)                               # the made-up computer, once
+
+
+def part(name: str) -> bool:
+    """Run this part?  All of them (sizes, shapes, work), or those named: --part shapes
+    (each takes a while; they can run at the same time)."""
+    named = [b for a, b in zip(sys.argv, sys.argv[1:]) if a == "--part"]
+    return name in named or not named
 
 
 def check(what: str, ok: bool, detail: str = "") -> None:
@@ -131,9 +141,10 @@ def layout_checks(w: MainWindow, tag: str) -> None:
     left = lp.mapTo(w, QPoint(0, 0)).x()
     right = br.mapTo(w, QPoint(0, 0)).x()
     check(f"[{tag}] This computer on the left, the server on the right", left < right)
-    check(f"[{tag}] both panes are labelled", lp._title.text() == "This computer"
-          and lp._head_box.isVisible() and w.server_title.title.text() == "Server"
-          and w.server_title.detail.text() == "sftp.example.com")
+    check(f"[{tag}] both panes are labelled", "This computer" in lp.places_button.accessibleName()
+          and lp.places_button.isVisible() and br.pane_title.isVisible()
+          and br.pane_title.accessibleName() == "Server"
+          and "sftp.example.com" in w.header.switcher.accessibleName())
     tops = (lp.table.mapTo(w, QPoint(0, 0)).y(), br.table.mapTo(w, QPoint(0, 0)).y())
     check(f"[{tag}] the two lists start at the same height", abs(tops[0] - tops[1]) <= 1, str(tops))
     for name, widget in (("Upload", lp.action_bar.upload_button),
@@ -141,7 +152,7 @@ def layout_checks(w: MainWindow, tag: str) -> None:
                          ("summary", lp.action_bar.summary), ("server summary", w.download_bar.summary)):
         g = widget.geometry()
         top_left = widget.mapTo(w, QPoint(0, 0))
-        inside = widget.isVisible() and top_left.x() >= 8 and top_left.x() + g.width() <= w.width() - 8
+        inside = widget.isVisible() and top_left.x() >= 6 and top_left.x() + g.width() <= w.width() - 6
         check(f"[{tag}] {name} is whole and inside the window", inside,
               f"x={top_left.x()} w={g.width()} window={w.width()}")
     s_left = lp.action_bar.summary.mapTo(lp, QPoint(0, 0)).x()
@@ -210,7 +221,7 @@ def readability_checks(w: MainWindow, tag: str, width: int) -> None:
 
 
 shots = []
-for theme_name in ("dark", "light"):
+for theme_name in ("dark", "light") if part("sizes") else ():
     set_theme(theme_name)
     for width in SIZES:
         w = build("connected", width)
@@ -270,12 +281,124 @@ for theme_name in ("dark", "light"):
     pump(0.2)
     check(f"[{theme_name}] the window fits half of a 1920 px screen",
           w.width() == 960 and w.minimumWidth() <= 900, f"{w.width()} (min {w.minimumWidth()})")
-    w.resize(600, 400)
-    shots.append(snap(w, f"main-minimum-{theme_name}", settle=0.8))
-    check(f"[{theme_name}] the smallest window is {MW.MIN_WIDTH}×{MW.MIN_HEIGHT}",
-          (w.width(), w.height()) == (MW.MIN_WIDTH, MW.MIN_HEIGHT), f"{w.width()}×{w.height()}")
-    layout_checks(w, f"{theme_name} minimum")
     close(w)
+
+
+# ---- the window's shape ------------------------------------------------------------
+def inside(w: MainWindow, widget) -> bool:
+    """Is all of `widget` on screen, not cut off by the window or a parent?"""
+    if not widget.isVisible():
+        return False
+    # (a notice's shadow makes its region larger than it is)
+    return widget.visibleRegion().boundingRect().contains(widget.rect())
+
+
+def shape_checks(theme_name: str) -> None:
+    w = build("connected", 1280)
+    w.show()
+    pump(0.4)
+    before = (w.panes.sizes(), w.split.sizes())
+    lp, br, dl = w.local_pane, w.browser, w.downloads
+    bars = (lp.action_bar.upload_button, w.download_bar.download_button)
+    for (width, height), want in (((480, 1000), "stacked"), ((MW.MIN_WIDTH, 900), "stacked"),
+                                  ((640, 480), "single"),
+                                  ((MW.MIN_WIDTH, MW.MIN_HEIGHT), "single"),
+                                  ((1400, 420), "low"), ((900, 420), "wide"),
+                                  ((960, 1040), "wide")):
+        w.resize(width, height)
+        pump(0.25)
+        tag = f"[{theme_name} {width}×{height}]"
+        check(f"{tag} the window takes that size, {want}",
+              (w.width(), w.height()) == (width, height) and w.arrangement == want,
+              f"{w.width()}×{w.height()} {w.arrangement}")
+        check(f"{tag} the menu is always there", inside(w, w.header.menu_button))
+        at = [p.mapTo(w, QPoint(0, 0)) for p in (lp, br, dl)]
+        if want == "single":
+            for key, part, button in (("local", lp, bars[0]), ("server", br, bars[1]),
+                                      ("transfers", dl, None)):
+                QTest.mouseClick(w.tabs.buttons[key], Qt.LeftButton)
+                pump(0.1)
+                shown = [p for p in (lp, br, dl) if p.isVisible()]
+                check(f"{tag} the {key} tab shows it alone, whole", shown == [part]
+                      and inside(w, part) and (button is None or inside(w, button)))
+            QTest.mouseClick(w.tabs.buttons["server"], Qt.LeftButton)
+            pump(0.1)
+            check(f"{tag} at least four files are in view",
+                  br.table.viewport().height() >= 4 * br.table.row_height(),
+                  f"{br.table.viewport().height()}")
+        else:
+            check(f"{tag} all three parts and their buttons are whole", not w.tabs.isVisible()
+                  and all(inside(w, p) for p in (lp, br, dl, *bars)))
+        if want == "stacked":
+            check(f"{tag} one above the other", at[0].y() < at[1].y() < at[2].y()
+                  and at[0].x() == at[1].x() == at[2].x(), str(at))
+        elif want == "low":
+            check(f"{tag} beside each other", at[0].x() < at[1].x() < at[2].x(), str(at))
+        check(f"{tag} no sideways scrolling", not any(
+            v.horizontalScrollBar().isVisible() for v in (lp.table, br.table, dl.view)))
+        shots.append(snap(w, f"main-shape-{width}x{height}-{theme_name}", settle=0.2))
+    w.resize(1280, SIZES[1280])
+    pump(0.25)
+    check(f"[{theme_name}] back to its size: the splitters are as they were",
+          (w.panes.sizes(), w.split.sizes()) == before,
+          f"{before} -> {(w.panes.sizes(), w.split.sizes())}")
+    check(f"[{theme_name}] scroll bars are slim",
+          br.table.verticalScrollBar().sizeHint().width() <= theme.SCROLL_BAR)
+    # Only Transfers shown: a notice and a connection problem still show, and
+    # "Show on the server" goes there.
+    w.resize(640, 480)
+    pump(0.1)
+    QTest.mouseClick(w.tabs.buttons["transfers"], Qt.LeftButton)
+    w._flash("Already in Transfers: notes.txt.")
+    pump(0.1)
+    check(f"[{theme_name}] Transfers alone: a notice shows over it", inside(w, w.notice))
+    w._show_problem("Connection lost", "Try again")
+    pump(0.1)
+    check(f"[{theme_name}] …and so does a connection problem", inside(w, w.banner))
+    shots.append(snap(w, f"main-shape-problem-{theme_name}", settle=0.2))
+    w._hide_problem()
+    connect(w)
+    w._show_on_server(f"{ROOT}/notes.txt")
+    pump(0.1)
+    check(f"[{theme_name}] …Show on the server brings the server into view",
+          w.tabs.current() == "server" and br.isVisible() and not dl.isVisible())
+    w._flash("Already in Transfers: notes.txt.")
+    pump(0.1)
+    check(f"[{theme_name}] …and a notice is over the pane again", inside(w, w.notice)
+          and w.notice.parentWidget() is w._top)
+    w.resize(1280, SIZES[1280])
+    pump(0.25)
+    # Quitting from another shape saves the usual arrangement's splitters.
+    w.panes.moveSplitter(500, 1)
+    pump(0.1)
+    panes = w._encoded(w.panes)
+    w.resize(480, 1000)
+    pump(0.1)
+    saved = {}
+    w.settings.save = lambda: saved.update(vars(w.settings))
+    close(w)
+    check(f"[{theme_name}] closed while narrow: the wide split is what's remembered",
+          saved.get("pane_split") == panes and saved.get("pane_split_moved") is True)
+    # Opened narrow (as it was closed), then made wide: that split comes back.
+    s = fake_settings()
+    s.pane_split, s.pane_split_moved = saved["pane_split"], True
+    w = MainWindow(s, local_backend=MappedLocalBackend(COMPUTER))
+    w.manager._timer.stop()
+    w.resize(480, 1000)
+    w.show()
+    pump(0.3)
+    narrow = w.arrangement, w.panes.sizes()
+    w.resize(1280, SIZES[1280])
+    pump(0.25)
+    check(f"[{theme_name}] opened narrow, then wide: the split is as it was left",
+          narrow[0] == "stacked" and abs(narrow[1][0] - narrow[1][1]) <= 2
+          and abs(w.panes.sizes()[0] - 500) <= 2, f"{narrow} -> {w.panes.sizes()}")
+    close(w)
+
+
+for theme_name in ("dark", "light") if part("shapes") else ():
+    set_theme(theme_name)
+    shape_checks(theme_name)
 
 
 # ---- the "already on the server" question -----------------------------------------
@@ -658,8 +781,9 @@ def connection_checks() -> None:
     check("…the password is forgotten before reconnecting", w.manager._password is None
           and w._password is None and began == [True])
     check("…a new connection for the new protocol", w.backend is not old)
-    check("…and the pane title names the new server",
-          w.server_title.detail.text() == "other.example.com")
+    check("…and the header names the new server",
+          "other.example.com" in w.header.switcher.accessibleName(),
+          w.header.switcher.accessibleName())
     shown_before = w.browser.current_path()
     old.listing_ready.emit(fake_listing(ROOT))       # late news from the old connection
     pump(0.05)
@@ -683,7 +807,6 @@ def appearance_checks() -> None:
     connect(w)
     saved = []
     w.settings.save = lambda: saved.append(w.settings.theme)
-    before = w.header.logo.pixmap().toImage()
     w.appearance_actions["light"].trigger()
     pump(0.3)
     check("☰ › Appearance › Light: the app is light at once", theme.current_mode() == "light"
@@ -691,7 +814,6 @@ def appearance_checks() -> None:
     check("…remembered", w.settings.theme == "light" and saved[-1:] == ["light"])
     check("…the menu shows it", w.appearance_actions["light"].isChecked()
           and not w.appearance_actions["system"].isChecked())
-    check("…and the header logo is drawn again for it", w.header.logo.pixmap().toImage() != before)
     shots.append(snap(w, "main-appearance-light", settle=0.6))
     w.appearance_actions["dark"].trigger()
     pump(0.3)
@@ -907,8 +1029,19 @@ def transfers_split_checks() -> None:
     fake_jobs(w.manager)
     pump(0.2)
     total = sum(w.split.sizes())
-    check("the first transfer: the list gets its usual share",
-          abs(w.split.sizes()[1] - total * MW.TRANSFERS_SHARE) <= 2, str(w.split.sizes()))
+    view = w.downloads.view
+    rows = view.model().rowCount()
+    room = view.viewport().height() / view.row_height()
+    check("transfers come: the list is as tall as its rows, up to its share",
+          abs(w.split.sizes()[1] - total * MW.TRANSFERS_SHARE) <= 2
+          or rows <= room <= max(rows, MW.TRANSFERS_ROWS) + 2.5,
+          f"{w.split.sizes()}: {rows} rows, room for {room:.1f}")
+    for job in w.manager.jobs[2:]:
+        w.manager.jobs.remove(job)
+    w.manager.jobs_reset.emit()
+    pump(0.1)
+    check("…cleared to two: nothing moves under the pointer",
+          abs(sum(w.split.sizes()) - total) <= 1 and w.split.sizes()[1] > small)
     w.manager.jobs.clear()
     w.manager.jobs_reset.emit()
     pump(0.1)
@@ -1600,20 +1733,11 @@ def change_checks() -> None:
 
 
 change_dialog_shots()
-change_checks()
-dialog_shots()
-servers_checks()
-notice_checks()
-transfers_split_checks()
-banner_checks()
-show_on_server_checks()
-tab_order_checks()
-upload_checks()
-download_checks()
-connection_checks()
-appearance_checks()
-logic_checks()
-persistence_checks()
+for run in (change_checks, dialog_shots, servers_checks, notice_checks, transfers_split_checks,
+            banner_checks, show_on_server_checks, tab_order_checks, upload_checks,
+            download_checks, connection_checks, appearance_checks, logic_checks,
+            persistence_checks) if part("work") else ():
+    run()
 for s in shots:
     print(s)
 print("problems:", problems or "none")

@@ -59,7 +59,11 @@ def check():
             assert not edit.hasFocus()
         assert "server" in name(w.header.switcher).lower()
         assert "not encrypted" in name(w.header.protocol)
-        assert local._title.width() >= local._title.sizeHint().width()
+        places = local.places_button
+        assert "This computer" in name(places)
+        assert places.width() >= places.sizeHint().width()
+        assert w.browser.pane_title.width() >= w.browser.pane_title.sizeHint().width()
+        assert "Server" in name(w.browser.pane_title)
         plan = local.table.plan
         assert plan.name - local.table.column_widths().gutter >= 10 * local.table.fontMetrics().averageCharWidth()
         model = local.table.model()

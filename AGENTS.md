@@ -1,14 +1,15 @@
 # Working on FTPtus
 
-Start with the [desktop review](docs/review.md#resume-here) for the active
-branch, release status and next checks. [Contributing](CONTRIBUTING.md)
+Start with the [desktop review](docs/review.md#resume-here) for the
+release status and next checks. [Contributing](CONTRIBUTING.md)
 covers setup, tests and packaging. Keep the handoff current by replacing
 stale instructions there. Git preserves the session history.
 
 ## Before editing
 
 - Check `git status -sb` and `git log -3 --oneline --decorate`. Preserve
-  unrelated files and local changes. Stay on the requested branch.
+  unrelated files and local changes. Work on `main`, the only branch,
+  unless the user asks for another.
 - Use the [maintainer setup](CONTRIBUTING.md#maintainer-setup) in a new
   clone. Never bypass the privacy hooks. Use fictional data in code,
   screenshots, tests and commit messages. For a privacy removal, add the

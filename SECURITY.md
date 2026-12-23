@@ -27,7 +27,7 @@ in detail. In short:
 - **Passwords never appear on a command line**, where other users could
   read them with `ps`. lftp gets its commands, password included, on its
   standard input, and those commands are never written to disk.
-- **Remember on this computer** starts unchecked on the review branch.
+- **Remember on this computer** starts unchecked in 1.2.0.
   Published 1.1.1 selects it by default when a password store is available.
   FTPtus saves a password only after successful sign-in with the option
   selected. Linux uses a Secret Service keyring through `secret-tool`.

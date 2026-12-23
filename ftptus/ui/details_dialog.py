@@ -328,16 +328,16 @@ class DetailsDialog(QDialog):
         self.opener = open_in_file_manager
         self.folder_exists = fsinfo.is_folder
         self.setWindowTitle(details_title(job))
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(360)
         what = "upload" if job.is_upload else "download"
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(XL, XL, XL, L + 4)
-        root.setSpacing(L)
+        root.setContentsMargins(L, L, L, L)
+        root.setSpacing(M)
 
         # -- header: icon, name, status, bar ---------------------------------
         self.icon_label = QLabel()
-        self.icon_label.setFixedSize(56, 56)
+        self.icon_label.setFixedSize(32, 32)
         self.icon_label.setAlignment(Qt.AlignCenter)
         self.name = SelectableText(kind="heading")
         self.status = label("", "body", wrap=True)
@@ -345,11 +345,11 @@ class DetailsDialog(QDialog):
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.bar = ProgressBar()
         texts = QVBoxLayout()
-        texts.setContentsMargins(0, 2, 0, 0)
-        texts.setSpacing(XS)
+        texts.setContentsMargins(0, 0, 0, 0)
+        texts.setSpacing(2)
         texts.addWidget(self.name)
         texts.addWidget(self.status)
-        texts.addSpacing(S)
+        texts.addSpacing(XS)
         texts.addWidget(self.bar)
         head = QHBoxLayout()
         head.setSpacing(L)
@@ -363,11 +363,11 @@ class DetailsDialog(QDialog):
         root.addWidget(self.problem)
 
         # -- facts -------------------------------------------------------------------
-        self.facts = Card(padding=L, spacing=0)
+        self.facts = Card(padding=M, spacing=0)
         self._grid = QGridLayout()
         self._grid.setContentsMargins(0, 2, 0, 2)
-        self._grid.setHorizontalSpacing(XL)
-        self._grid.setVerticalSpacing(M)
+        self._grid.setHorizontalSpacing(L)
+        self._grid.setVerticalSpacing(XS)
         self._grid.setColumnStretch(1, 1)
         self.facts.body.addLayout(self._grid)
         root.addWidget(self.facts)
@@ -431,7 +431,6 @@ class DetailsDialog(QDialog):
         bottom.addStretch(1)
         bottom.addWidget(self.action_button)
         bottom.addWidget(self.close_button)
-        root.addSpacing(XS)
         root.addLayout(bottom)
 
         QShortcut(QKeySequence.Refresh, self, self.refresh)   # harmless: it's live anyway
@@ -539,7 +538,7 @@ class DetailsDialog(QDialog):
         return place
 
     def _set_icon(self) -> None:
-        self.icon_label.setPixmap(job_icon(self._job).pixmap(48, 48))
+        self.icon_label.setPixmap(job_icon(self._job).pixmap(32, 32))
 
     def status_colour(self, tone: str) -> QColor:
         """A status tone made readable (4.5:1) on the dialog's own background."""
@@ -834,13 +833,13 @@ class AboutDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"About {APP_TITLE}")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(320)
 
         app_icon = QApplication.windowIcon()
         if app_icon.isNull():
             app_icon = icon("folder-download", "download")
         logo = QLabel()
-        logo.setPixmap(app_icon.pixmap(72, 72))
+        logo.setPixmap(app_icon.pixmap(56, 56))
         logo.setAlignment(Qt.AlignCenter)
 
         name = label(APP_TITLE, "title")
@@ -863,8 +862,8 @@ class AboutDialog(QDialog):
         self.close_button.clicked.connect(self.accept)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(XL + 8, XL + 4, XL + 8, L + 4)
-        lay.setSpacing(S)
+        lay.setContentsMargins(XL, XL, XL, L)
+        lay.setSpacing(XS)
         lay.addWidget(logo)
         lay.addSpacing(XS)
         lay.addWidget(name)
@@ -879,7 +878,7 @@ class AboutDialog(QDialog):
         row.addStretch(1)
         row.addWidget(self.close_button)
         lay.addLayout(row)
-        fit_to_contents(self, 440)
+        fit_to_contents(self, 360)
 
 
 __all__ = ["AboutDialog", "DetailsDialog", "Fact", "LOG_LINES", "SelectableText",

@@ -760,6 +760,18 @@ other.resize(1000, 330)
 pump(0.05)
 check(oh.sectionSize(COL_NAME) == dragged and oh.user_sized,
       "widths the person chose aren't refitted when the window changes")
+theirs = other.header_state()
+other.resize(420, 330)
+pump(0.05)
+check(not other.view.horizontalScrollBar().isVisible() and oh.length() <= other.view.viewport().width()
+      and not oh.isSectionHidden(COL_NAME) and not oh.isSectionHidden(COL_STATUS),
+      f"…until they don't fit: then the least needed step aside, no sideways scrolling "
+      f"({[oh.sectionSize(c) for c in range(len(COLUMNS))]})")
+check(other.header_state() == theirs, "…what is remembered is still theirs")
+other.resize(1000, 330)
+pump(0.05)
+check(oh.sectionSize(COL_NAME) == dragged and other.header_state() == theirs
+      and other.view.auto_hidden == set(), "…and with room again they are back")
 fresh = new_panel(manager)
 fresh.resize(1300, 330)
 fresh.show()

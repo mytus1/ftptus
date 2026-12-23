@@ -256,9 +256,8 @@ def check_settings() -> None:
     check(back.staging_dir == "/srv/somewhere/else", "custom staging folder is kept")
     dlg2.deleteLater()
 
-    dlg.advanced.set_expanded(True)
     order = tab_chain(dlg)
-    check(in_order(order, ["Transfers at the same time", "Advanced", "Connections per file",
+    check(in_order(order, ["Transfers at the same time", "Connections per file",
                            "Files at once inside a folder", "Preparation folder", "Browse…",
                            "Restore defaults", "Cancel", "Save"]),
           f"settings tab order: {order}")
@@ -280,11 +279,14 @@ def check_settings_wording() -> None:
     setting covers both, and names downloads where it covers only them."""
     from PySide6.QtWidgets import QLabel
     dlg = SettingsDialog(_harness.fake_settings())
-    words = " | ".join(w.text() for w in dlg.findChildren(QLabel))
+    # What each option does is its tooltip, and what a screen reader says.
+    words = " | ".join(f"{w.text()} | {w.toolTip()}" for w in dlg.findChildren(QLabel))
+    words += " | " + " | ".join(w.accessibleDescription() for w in (
+        dlg.concurrent, dlg.notifications, dlg.segments, dlg.parallel, dlg.verbose))
     words += " | " + dlg.notifications.text() + " | " + " | ".join(
         dlg.concurrent.itemText(i) for i in range(dlg.concurrent.count()))
     for want in ("&Transfers at the same time", "Downloads and uploads together",
-                 "Show a &notification when a transfer finishes", "For downloads and uploads",
+                 "&Notify me when a transfer finishes", "For downloads and uploads",
                  "fastest for each transfer", "For downloads: each file is fetched",
                  "Uploads send each file on one connection",
                  "download or upload a folder", "each transfer's technical log"):
@@ -654,26 +656,22 @@ def render(theme_name: str) -> list[Path]:
     take(SettingsDialog(s), "settings-basic")
 
     dlg = SettingsDialog(s)
-    dlg.advanced.set_expanded(True)
     take(dlg, "settings-advanced")
 
     s_ntfs = _harness.fake_settings()
     s_ntfs.staging_dir = f"{MEDIA}/.staging"
     dlg = SettingsDialog(s_ntfs)
-    dlg.advanced.set_expanded(True)
     take(dlg, "settings-ntfs-warning")
 
     s_ram = _harness.fake_settings()
     s_ram.staging_dir = "/dev/shm/ftptus-staging"
     dlg = SettingsDialog(s_ram)
-    dlg.advanced.set_expanded(True)
     take(dlg, "settings-tmpfs-warning")
 
     s_custom = _harness.fake_settings()
     s_custom.segments, s_custom.concurrent_jobs = 40, 3
     s_custom.staging_dir = f"{STORAGE}/.ftptus-staging"
     dlg = SettingsDialog(s_custom)
-    dlg.advanced.set_expanded(True)
     dlg.restore_defaults()
     take(dlg, "settings-restored")
 

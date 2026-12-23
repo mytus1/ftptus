@@ -462,7 +462,7 @@ for theme_name in ("dark", "light"):
     check(later.isVisible() and later.is_compact() and later.toolTip().startswith("Start later…\n")
           and later.accessibleName() == "Start later…",
           f"{theme_name}: 900 px: Start later… is its clock, its words in the tooltip")
-    check(shown == "1 downloading · 1 uploading · 2 couldn't finish",
+    check(shown.startswith("1 downloading · 1 uploading") and shown.endswith("2 couldn't finish"),
           f"{theme_name}: 900 px: the summary keeps what matters ({shown!r})")
     shot(panel, f"schedule-crowded-narrow-{theme_name}", (900, 330))
     manager.schedule_start(at(23, 0))

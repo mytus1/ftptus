@@ -200,8 +200,8 @@ def run() -> list[str]:
 
     # ---- compact rows, from the font ------------------------------------------
     fm = QFontMetrics(QGuiApplication.font())
-    check("list_row_height is the font's height + 10 px",
-          theme.list_row_height() == fm.height() + 10, f"{theme.list_row_height()} vs {fm.height()}")
+    check("list_row_height is the font's height + 4 px, at least 20",
+          theme.list_row_height() == max(20, fm.height() + 4), f"{theme.list_row_height()} vs {fm.height()}")
     check("the browser's tree and list rows use it",
           panel.tree.row_height() == panel.table.row_height() == theme.list_row_height())
 

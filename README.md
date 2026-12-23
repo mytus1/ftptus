@@ -25,8 +25,8 @@ downloads come over many connections at once.
   <img src="docs/images/hero-light.svg" width="100%" alt="Pieces of one file travel from the server to this computer over sixteen connections at once">
 </picture>
 
-> **Development branch** · These screenshots and instructions cover the
-> desktop review. [Resume development](docs/review.md#resume-here) or see
+> **Next version** · These screenshots and instructions show the coming
+> 1.2.0. The download below is 1.1.1, the current release: see
 > the [published 1.1.1 guide](https://github.com/mytus1/ftptus/blob/v1.1.1/docs/guide.md).
 
 ## Why it exists

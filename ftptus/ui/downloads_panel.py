@@ -82,8 +82,8 @@ from typing import Iterable
 
 from PySide6.QtCore import (
     QAbstractItemModel, QByteArray, QDataStream, QEvent, QItemSelectionModel, QMimeDatabase,
-    QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSortFilterProxyModel, Qt,
-    QTimer, QUrl, Signal,
+    QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize,
+    QSortFilterProxyModel, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
     QAccessible, QAccessibleEvent, QColor, QCursor, QDesktopServices, QFont, QFontMetrics,
@@ -108,7 +108,8 @@ from .theme import (
     RADIUS_SM, Colors, L, M, S, XS, colors, contrast, font, list_row_height, mix, set_role,
 )
 from .widgets import (
-    OWN_HIGHLIGHT, Card, ElidedLabel, IconButton, icon, label, let_go, plain_tooltip,
+    OWN_HIGHLIGHT, Card, ElidedLabel, IconButton, icon, label, let_go, paint_entry_icon,
+    plain_tooltip,
 )
 
 WAITING = (Phase.QUEUED, Phase.SIZING)
@@ -703,13 +704,13 @@ class EmptyLine(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName(self.TEXT)
-        self.glyph = Glyph(18)
+        self.glyph = Glyph(16)
         self.glyph.set_icon(icon("folder-sync", "folder-download", "download"))
         self.message = ElidedLabel(self.TEXT, mode=Qt.ElideRight)
         self.message.setFont(font("body"))
         set_role(self.message, "muted")
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(S, XS, L, XS)
+        lay.setContentsMargins(M, 2, M, 2)
         lay.setSpacing(S)
         lay.addWidget(self.glyph, 0, Qt.AlignVCenter)
         lay.addWidget(self.message, 1, Qt.AlignVCenter)
@@ -1819,11 +1820,13 @@ def elide_path(path: str, fm: QFontMetrics, width: int) -> str:
 
 
 # ---- painting ------------------------------------------------------------------
-_PAD = S                  # text inset at both ends of a cell
+_PAD = M                  # text inset at both ends of a cell
 _ICON = 16                # name and place icons
 _ICON_GAP = 6
-_BAR_H = 8                # the progress bar in a row
+_BAR_H = 6                # the progress bar in a row
 _BAR_GAP = 6              # between the bar and its percentage
+# What gives way, in this order, when the list is too narrow for every column.
+_STEP_ASIDE = (COL_PLACE, COL_SIZE, COL_ETA, COL_SPEED, COL_PROGRESS)
 _SWEEP_MS = 50            # "working on it" bars: about 20 frames a second
 _BADGE_R = 5.5            # the ↓ / ↑ on a row's icon: radius of its disc
 _TEXT_FLAGS = Qt.AlignVCenter | Qt.TextSingleLine
@@ -2011,7 +2014,10 @@ class _QueueDelegate(QStyledItemDelegate):
                 elide = None if target.on_server else Qt.ElideRight  # a path: both ends
             box = QRect(inner.left(), cell.top() + (cell.height() - _ICON) // 2, _ICON, _ICON)
             if inner.width() >= _ICON:
-                ic.paint(painter, box)
+                if job is not None and job.is_dir:
+                    paint_entry_icon(painter, ic, box, True)
+                else:
+                    ic.paint(painter, box)
                 if job is not None:
                     arrow = ink(c, "accent", fill)
                     if log is not None:
@@ -2024,7 +2030,8 @@ class _QueueDelegate(QStyledItemDelegate):
                          else fm.elidedText(text, elide, text_rect.width()))
                 painter.drawText(text_rect, _TEXT_FLAGS | Qt.AlignLeft, shown)
         elif col == COL_STATUS:
-            self._paint_status(painter, inner, st, fm, pen)
+            aside = COL_PROGRESS in view.auto_hidden and st.card.phase is Phase.DOWNLOADING
+            self._paint_status(painter, inner, st, fm, pen, st.percent if aside else "")
         elif col == COL_PROGRESS:
             self._paint_progress(painter, inner, st, c, fm, pen)
         else:
@@ -2090,12 +2097,16 @@ class _QueueDelegate(QStyledItemDelegate):
         painter.restore()
 
     @staticmethod
-    def _paint_status(p: QPainter, rect: QRect, st: RowState, fm, pen) -> None:
+    def _paint_status(p: QPainter, rect: QRect, st: RowState, fm, pen, percent: str = "") -> None:
         """The status words in their tone; what follows them ('· next in line',
-        the reason it couldn't finish) in its own.  The words elide last."""
+        the reason it couldn't finish) in its own.  The words elide last.
+        `percent`: said instead, when the list is too narrow for Progress (the
+        arrow on the icon still says which way it goes)."""
         if rect.width() <= 0:
             return
         lead, rest = st.card.lead, st.status_rest
+        if percent:
+            lead = percent
         lead_w = fm.horizontalAdvance(lead)
         if lead_w > rect.width():
             lead, rest = fm.elidedText(lead, Qt.ElideRight, rect.width()), ""
@@ -2209,7 +2220,7 @@ class _QueueHeader(QHeaderView):
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
         p = QPainter(self.viewport())
-        p.fillRect(QRect(XS, self.height() - 1, self.viewport().width() - 2 * XS, 1),
+        p.fillRect(QRect(0, self.height() - 1, self.viewport().width(), 1),
                    colors(self.palette()).border)
         p.end()
 
@@ -2256,6 +2267,8 @@ class QueueView(QTreeView):
         self.paint_log: list | None = None    # previews: every text colour painted, with its fill
         self._ring = False                 # focus ring only once the keyboard is used
         self._fitting = False
+        self.auto_hidden: set[int] = set()   # columns out of the way while it's narrow
+        self._theirs: QByteArray | None = None   # the person's columns, too wide for now
         self._fitted_width = -1
         self._row_h = 0
         self._status_widths: dict[str, int] = {}   # Status texts measured (cache)
@@ -2323,7 +2336,7 @@ class QueueView(QTreeView):
     def _measure(self) -> None:
         fm = self.fontMetrics()
         # The same compact rows as the server and "This computer" lists.
-        self._row_h = max(list_row_height(self.font()), _ICON + 8)
+        self._row_h = max(list_row_height(self.font()), _ICON + 4)
         header = self.header()
         header.setFixedHeight(list_row_height(self.font()))
         header.setMinimumSectionSize(max(32, fm.horizontalAdvance("100%") + 2 * _PAD))
@@ -2333,13 +2346,13 @@ class QueueView(QTreeView):
 
     def button_size(self) -> int:
         """The side of the square action button at a row's end."""
-        return max(18, self._row_h - 8)
+        return max(18, self._row_h - 4)
 
     def button_room(self) -> int:
         """Room the last column always keeps at its end for the row's action
         button, so the button never covers its text and nothing shifts when
         the pointer comes by."""
-        return self.button_size() + XS + 2
+        return self.button_size() + 2 * XS
 
     def bar_min_width(self) -> int:
         return 3 * self.fontMetrics().averageCharWidth() + 12
@@ -2363,7 +2376,7 @@ class QueueView(QTreeView):
         out = {
             COL_STATUS: (text("Waiting · 12th in line"), text("Downloading")),
             COL_PROGRESS: (self.bar_min_width() + 24 + pct, self.bar_min_width() + pct),
-            COL_SIZE: (text("731 MB of 6.2 GB"), text("2.4 of 6.2 GB")),
+            COL_SIZE: (text("731 MB of 6.2 GB"), text("14.2 of 31.0 GB")),
             COL_SPEED: (text("88.8 MB/s"), text("88.8 MB/s")),
             COL_ETA: (text("about 12 min"), text("about 2 min")),
             COL_PLACE: (place + text("Media › TV Shows"), place + text("Downloads")),
@@ -2397,6 +2410,80 @@ class QueueView(QTreeView):
     def name_min_width(self) -> int:
         return _ICON + _ICON_GAP + 2 * _PAD + 24 * self.fontMetrics().averageCharWidth()
 
+    def _step_aside(self, available: int) -> None:
+        """Too narrow for every column at its smallest: hide the least needed
+        ones (Details and the row's tooltip still have them) rather than
+        scroll sideways, and bring them back when there's room.  A column the
+        person hid stays hidden."""
+        header = self.header()
+        for col in self.auto_hidden:
+            header.setSectionHidden(col, False)
+        self.auto_hidden = set()
+        for col in _STEP_ASIDE:
+            shown = [c for c in range(1, header.count()) if not header.isSectionHidden(c)]
+            natural = self.natural_widths()
+            need = self.name_min_width() + sum(natural[c][1] for c in shown)
+            if need <= available:
+                break
+            if col in shown:
+                header.setSectionHidden(col, True)
+                self.auto_hidden.add(col)
+
+    def show_every_column(self) -> None:
+        """Bring back what _step_aside hid."""
+        for col in self.auto_hidden:
+            self.header().setSectionHidden(col, False)
+        self.auto_hidden = set()
+
+    def put_theirs_back(self) -> None:
+        """The columns as the person sized them (the sort stays as it is)."""
+        self.show_every_column()
+        if self._theirs is not None:
+            header = self.header()
+            sort = header.sortIndicatorSection(), header.sortIndicatorOrder()
+            header.restoreState(self._theirs)
+            header.setSortIndicator(*sort)
+            self._theirs = None
+
+    def fit_theirs(self) -> None:
+        """Columns the person sized stay as they are while they fit.  In a
+        list too narrow for them they'd scroll sideways, so until there's room
+        again they are fitted like the default ones."""
+        header, available = self.header(), self.viewport().width()
+        if self._fitting or not header.user_sized or available <= 0:
+            return
+        self._fitting = True
+        try:
+            self.put_theirs_back()
+            last = self.last_column()            # it stretches: count what it needs
+            need = sum(self.natural_widths()[c][1] if c == last and c != COL_NAME
+                       else header.sectionSize(c)
+                       for c in range(header.count()) if not header.isSectionHidden(c))
+            if need > available:
+                self._theirs = header.saveState()
+                self._step_aside(available)
+                for col, width in self.fitted_widths(available, self.longest_status()).items():
+                    header.resizeSection(col, width)
+        finally:
+            self._fitting = False
+
+    def person_state(self) -> QByteArray:
+        """The header's state to remember: as it is with room for all of it."""
+        header = self.header()
+        if not self.auto_hidden and self._theirs is None:
+            return header.saveState()
+        with QSignalBlocker(header):
+            now, aside, theirs = header.saveState(), self.auto_hidden, self._theirs
+            self.put_theirs_back()
+            if not header.user_sized:
+                room = self.name_min_width() + sum(w for w, _ in self.natural_widths().values())
+                for col, width in self.fitted_widths(room, 0).items():
+                    header.resizeSection(col, width)
+            state = header.saveState()
+            header.restoreState(now)
+            self.auto_hidden, self._theirs = aside, theirs
+        return state
+
     def fitted_widths(self, available: int, longest: int | None = None) -> dict[int, int]:
         """The default widths of the shown columns for a list `available`
         pixels wide: every column at a comfortable width and the rest to
@@ -2405,7 +2492,7 @@ class QueueView(QTreeView):
         reason, at most status_cap()), while Name keeps room for about 44
         characters.  The last column keeps room for the row's action button.
         Short of room, To, Size, Time left, Progress and Status give some up
-        first; shorter still, the list scrolls sideways."""
+        first; shorter still, columns step aside (_step_aside)."""
         header = self.header()
         natural = self.natural_widths()
         widths = {col: wide for col, (wide, _small) in natural.items()
@@ -2432,7 +2519,11 @@ class QueueView(QTreeView):
             wide = max(self._text_width("Couldn't download · not enough free space"),
                        min(self.status_cap(), longest + 2 * _PAD + 4))
             widths[COL_STATUS] += max(0, min(name - roomy, wide - widths[COL_STATUS]))
-        widths[COL_NAME] = max(self.name_min_width(), available - sum(widths.values()))
+        # With everything that can step aside gone, Name shortens too: a very
+        # narrow list still never scrolls sideways.
+        rest = available - sum(widths.values())
+        widths[COL_NAME] = max(rest, _ICON + _ICON_GAP + 2 * _PAD
+                               + 8 * self.fontMetrics().averageCharWidth())
         return widths
 
     def fit_columns(self, force: bool = False) -> None:
@@ -2447,6 +2538,7 @@ class QueueView(QTreeView):
             return
         self._fitting = True
         try:
+            self._step_aside(available)
             self._status_seen = self._source.status_version
             self._longest_status = self.longest_status()
             for col, width in self.fitted_widths(available, self._longest_status).items():
@@ -2487,11 +2579,13 @@ class QueueView(QTreeView):
             return False
         low, high = self.fitted_widths(total, 0), self.fitted_widths(total, self.status_cap())
         fixed = [c for c in shown if c not in (COL_NAME, COL_STATUS)]
-        return (all(shown[c] == low[c] == high[c] for c in fixed)
+        # A few pixels off is an earlier version's default, not a choice.
+        return (all(abs(shown[c] - low[c]) <= 8 and low[c] == high[c] for c in fixed)
                 and low[COL_STATUS] <= shown[COL_STATUS] <= high[COL_STATUS])
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        self.fit_theirs()
         self.fit_columns()
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -2609,7 +2703,7 @@ class QueueView(QTreeView):
         if not cell.isValid():
             return QRect()
         size = self.button_size()
-        right = min(cell.right(), self.viewport().width() - 1) - XS - 2
+        right = min(cell.right(), self.viewport().width() - 1) - XS
         top = cell.top() + (cell.height() - size) // 2
         return QRect(right - size + 1, top, size, size)
 
@@ -2631,8 +2725,8 @@ class QueueView(QTreeView):
         c = colors(self.palette())
         ctx = self._row_context(row)
         _row, fill, filled, _last, button = ctx
-        r = QRectF(XS, option.rect.top() + 1, self.viewport().width() - 2 * XS,
-                   option.rect.height() - 2)
+        r = QRectF(2, option.rect.top(), self.viewport().width() - 4,
+                   option.rect.height() - 1)
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
         if filled:
@@ -3147,7 +3241,7 @@ class DownloadsPanel(QWidget):
         self.setAccessibleName("Transfers")
 
         # header
-        self.title = label("Transfers", "heading")
+        self.title = label("Transfers", "strong")
         self.summary = SummaryLine()
         self.summary.setAccessibleDescription("Transfers summary")
         self.undo_notice = UndoNotice()
@@ -3182,8 +3276,8 @@ class DownloadsPanel(QWidget):
         self.ask_time = self._ask_time
         self.header = header_w = QWidget()
         header = QHBoxLayout(header_w)
-        header.setContentsMargins(XS, 0, 0, 0)
-        header.setSpacing(XS)
+        header.setContentsMargins(M, 0, S, 0)
+        header.setSpacing(2)
         header.addWidget(self.title, 0, Qt.AlignVCenter)
         header.addSpacing(M - XS)
         header.addWidget(self.summary, 1, Qt.AlignVCenter)
@@ -3229,13 +3323,13 @@ class DownloadsPanel(QWidget):
         # window sizes; the splitter decides how much more the list gets.
         self._stack.setMinimumHeight(self._empty.sizeHint().height())
         self.view.setMinimumHeight(self._empty.sizeHint().height())
-        self.card = Card(padding=XS, spacing=0)
-        self.card.body.setContentsMargins(XS, XS, XS, XS)
+        self.card = Card(padding=0, spacing=0)
+        set_role(self.card, "pane")
         self.card.body.addWidget(self._stack)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, XS, 0, 0)
-        root.setSpacing(XS)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(2)
         root.addWidget(header_w)
         root.addWidget(self.card, 1)
         QWidget.setTabOrder(self.undo_notice.undo_button, self.schedule_notice.start_button)
@@ -3299,8 +3393,9 @@ class DownloadsPanel(QWidget):
 
     def header_state(self) -> str:
         """The list's column widths, hidden columns and sort, as text to keep
-        in the settings (base64 of QHeaderView.saveState())."""
-        return bytes(self.view.header().saveState().toBase64()).decode("ascii")
+        in the settings (base64 of QHeaderView.saveState()).  Columns that only
+        stepped aside for a narrow window are saved as shown."""
+        return bytes(self.view.person_state().toBase64()).decode("ascii")
 
     def restore_header_state(self, state: str) -> None:
         """Put back what header_state() returned: the sort, hidden columns
@@ -3318,6 +3413,7 @@ class DownloadsPanel(QWidget):
         if not header_state_is_valid(raw, len(COLUMNS)):
             return
         header = self.view.header()
+        self.view.put_theirs_back()
         before = header.saveState()
         if not header.restoreState(QByteArray(raw)) or not self._header_is_sane():
             header.restoreState(before)
@@ -3325,6 +3421,7 @@ class DownloadsPanel(QWidget):
         # Widths the person chose stay as they are; default widths saved from
         # another window size follow this one instead.
         header.user_sized = not self.view.widths_are_fitted()
+        self.view.fit_theirs()
         if not header.user_sized:
             self.view.fit_columns(force=True)
         self.view.sortByColumn(header.sortIndicatorSection(), header.sortIndicatorOrder())
@@ -3332,6 +3429,7 @@ class DownloadsPanel(QWidget):
     def reset_columns(self) -> None:
         """Every column back, at the default widths, in the queue order."""
         header = self.view.header()
+        self.view.put_theirs_back()
         for col in range(len(COLUMNS)):
             header.setSectionHidden(col, False)
         header.user_sized = False
@@ -3657,7 +3755,7 @@ class DownloadsPanel(QWidget):
         for col in _HIDEABLE:
             act = menu.addAction(COLUMNS[col])
             act.setCheckable(True)
-            act.setChecked(not header.isSectionHidden(col))
+            act.setChecked(not header.isSectionHidden(col) or col in self.view.auto_hidden)
             act.toggled.connect(lambda on, c=col: self._show_column(c, on))
         menu.addSeparator()
         menu.addAction("Reset columns", self.reset_columns).setToolTip(
@@ -3681,7 +3779,9 @@ class DownloadsPanel(QWidget):
 
     def _show_column(self, col: int, on: bool) -> None:
         header = self.view.header()
+        self.view.put_theirs_back()
         header.setSectionHidden(col, not on)
+        self.view.fit_theirs()
         if not header.user_sized:
             self.view.fit_columns(force=True)
 

@@ -277,9 +277,9 @@ class _JourneyArt(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(156)
+        self.setFixedHeight(104)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setMinimumWidth(320)
+        self.setMinimumWidth(280)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         c = colors(self.palette())
@@ -290,8 +290,8 @@ class _JourneyArt(QWidget):
         p.setBrush(theme.mix(c.surface, c.accent, 0.12 if c.is_dark else 0.07))
         p.drawRoundedRect(r, RADIUS, RADIUS)
 
-        radius = 38
-        cy = r.top() + 20 + radius
+        radius = 26
+        cy = r.top() + 12 + radius
         gap = min(132.0, r.width() / 4)
         left = QPointF(r.center().x() - gap, cy)
         right = QPointF(r.center().x() + gap, cy)
@@ -303,11 +303,11 @@ class _JourneyArt(QWidget):
             p.setPen(QPen(c.border, 1))
             p.setBrush(c.surface)
             p.drawEllipse(centre, radius, radius)
-            p.drawPixmap(QPointF(centre.x() - 22, centre.y() - 22),
-                         icon(*names).pixmap(44, 44))
+            p.drawPixmap(QPointF(centre.x() - 16, centre.y() - 16),
+                         icon(*names).pixmap(32, 32))
             p.setPen(c.text)
             p.setFont(cap_font)
-            p.drawText(QRectF(centre.x() - 80, centre.y() + radius + 8, 160, 20),
+            p.drawText(QRectF(centre.x() - 80, centre.y() + radius + 5, 160, 20),
                        Qt.AlignHCenter | Qt.AlignTop, caption)
 
         # Two calm dotted paths, one each way (downloads come to this
@@ -548,7 +548,7 @@ class _PasswordEdit(QLineEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setEchoMode(QLineEdit.Password)
-        self.setMinimumHeight(34)
+        self.setMinimumHeight(theme.control_height())
         self.toggle = _TintedButton(("password-show-on", "view-visible"), "Show password")
         self.toggle.setParent(self)
         self.toggle.setCheckable(True)
@@ -576,7 +576,7 @@ class _PasswordEdit(QLineEdit):
 # dialog chrome shared by all four
 # ===========================================================================
 class _FriendlyDialog(QDialog):
-    """Generous margins, a header, a body and a footer with one primary button.
+    """A header, a body and a footer with one primary button.
 
     The dialog sizes itself to its content at a comfortable fixed width
     (`natural_width`), so wrapped sentences never get squeezed or clipped.
@@ -587,7 +587,7 @@ class _FriendlyDialog(QDialog):
         self.setModal(True)
         self._natural_width = natural_width
         self._outer = QVBoxLayout(self)
-        self._outer.setContentsMargins(XL, XL, XL, L + XS)
+        self._outer.setContentsMargins(XL, XL, XL, L)
         self._outer.setSpacing(L)
         # Qt's default would pin the minimum height to every wrapped label's
         # narrowest-case height, leaving a slab of empty space; the dialog
@@ -642,8 +642,8 @@ class _FriendlyDialog(QDialog):
     @staticmethod
     def _header(icon_names: tuple[str, ...], title: str, subtitle: str = "",
                 tone: str = "accent") -> tuple[QHBoxLayout, QLabel, QLabel]:
-        badge = _Badge(icon_names, 56, tone)
-        heading = label(title, "title", wrap=True)
+        badge = _Badge(icon_names, 36, tone)
+        heading = label(title, "heading", wrap=True)
         heading.setAccessibleName(title)
         sub = label(subtitle, "body", role="muted", wrap=True)     # plain: may hold a host
         # Only ever hide it here: showing a widget that has no parent yet makes
@@ -652,7 +652,7 @@ class _FriendlyDialog(QDialog):
         if not subtitle:
             sub.hide()
         words = QVBoxLayout()
-        words.setSpacing(XS)
+        words.setSpacing(2)
         words.addStretch(1)
         words.addWidget(heading)
         words.addWidget(sub)
@@ -749,7 +749,7 @@ class SetupWizard(_FriendlyDialog):
     def __init__(self, settings, parent: QWidget | None = None, first_run: bool = False,
                  rclone_reader: Callable[..., dict] | None = None,
                  rclone_lister: Callable[[], list[str]] | None = None) -> None:
-        super().__init__(parent, natural_width=600)
+        super().__init__(parent, natural_width=480)
         self._first_run = bool(first_run)
         # reader(name) -> details of that remote; reader() -> the first SFTP
         # remote's.  The lister names the SFTP remotes, so the card can say
@@ -1242,7 +1242,7 @@ class TrustCertificateDialog(_FriendlyDialog):
 
     def __init__(self, host: str, port: int, info, changed: bool = False,
                  parent: QWidget | None = None) -> None:
-        super().__init__(parent, natural_width=620)
+        super().__init__(parent, natural_width=500)
         self.setWindowTitle("Certificate changed" if changed else "Check the certificate")
         where = host if int(port or 21) in (21, 990) else f"{host} · port {port}"
         title = ("This server's certificate has changed" if changed
@@ -1370,7 +1370,7 @@ class TrustServerDialog(_FriendlyDialog):
 
     def __init__(self, host: str, port: int, fingerprints: str,
                  parent: QWidget | None = None) -> None:
-        super().__init__(parent, natural_width=600)
+        super().__init__(parent, natural_width=480)
         self.setWindowTitle("First time connecting")
         where = host if int(port or DEFAULT_PORT) == DEFAULT_PORT else f"{host} · port {port}"
         header, _h, _s = self._header(("security-high", "preferences-security"),
@@ -1451,7 +1451,7 @@ class PasswordPrompt(_FriendlyDialog):
 
     def __init__(self, user: str, host: str, can_save: bool,
                  parent: QWidget | None = None, reason: str = "", error: str = "") -> None:
-        super().__init__(parent, natural_width=500)
+        super().__init__(parent, natural_width=400)
         self.setWindowTitle("Sign in")
         header, self.heading, self.subtitle = self._header(
             ("dialog-password", "object-locked"), "Sign in to the server",
@@ -1565,7 +1565,7 @@ class KeyTipDialog(_FriendlyDialog):
 
     def __init__(self, user: str, host: str, port: int,
                  parent: QWidget | None = None, *, always_password: bool = False) -> None:
-        super().__init__(parent, natural_width=620)
+        super().__init__(parent, natural_width=500)
         self.setWindowTitle("A tip for smoother transfers")
         header, _h, _s = self._header(("application-pgp-keys", "dialog-password"),
                                       "Make transfers more reliable",

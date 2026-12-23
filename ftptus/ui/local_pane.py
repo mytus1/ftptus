@@ -57,9 +57,7 @@ Public API (for the window)
         set_recent(paths) / recent_folders()          # recent folders in the places menu
         visible_entries() -> list[LocalEntry]; tick(name, on=True) -> bool
         set_filter_text(text) / filter_text(); edit_location() (Ctrl+L)
-        set_compact_header(on)             # DESIGN.md Round 3: no "This computer" row,
-                                           #   the places button starts the path row
-        current_place() -> PlaceItem | None   # what the places button names
+        current_place() -> PlaceItem | None   # the place the open folder is in
         mime_for(paths) -> QMimeData       # what dragging those paths out carries
         new_folder()                       # ask for a name, make it here, pick it (Ctrl+Shift+N)
         rename_row(row=-1)                 # ask for a new name (F2; -1: the current row)
@@ -137,9 +135,9 @@ from ..validation import is_safe_remote_name
 from . import keys
 # The server list's building blocks, so both lists look and behave the same.
 from .browser import (
-    _CHIP_MAX, _FIELD_HEIGHT, _KEYBOARD_REASONS, _OPEN_NARROW, _OPEN_W, COL_DATE,
-    COL_NAME, COL_OPEN, COL_SIZE, MEASURING, ColumnPlan, ColumnWidths, _chevron, _draw_check,
-    _DropHint, _entry_icon, _Field, _FilterEdit, _fit_name_column, _indicator_size,
+    _CHIP_MAX, _CRUMB_SEP, _KEYBOARD_REASONS, _OPEN_NARROW, _OPEN_W, COL_DATE,
+    COL_NAME, COL_OPEN, COL_SIZE, MEASURING, PATH_ROOM, ColumnPlan, ColumnWidths, _chevron,
+    _draw_check, _DropHint, _entry_icon, _Field, _FilterEdit, _fit_name_column, _indicator_size,
     _name_geometry, _no_mnemonic, _PathEdit, _StatePage, _TickHeader, cell_date_text,
     cell_size_text, column_widths, crumbs_needed_width, fit_filter_to_path, is_user_resize,
     leave_auto_columns, muted_on, name_need, row_fill, widest_of,
@@ -155,7 +153,7 @@ from .widgets import (
     TransferTarget,
     choose_folder,
     OWN_HIGHLIGHT, ActionButton, Card, IconButton, Spinner, icon, label, let_go,
-    plain_tooltip,
+    paint_entry_icon, plain_tooltip,
 )
 
 __all__ = ["LocalPane", "REMOTE_ENTRIES_MIME"]
@@ -177,8 +175,8 @@ _SLOW_MS = 6000            # then say the drive is slow, and offer a way back
 _WATCH_MS = 400            # changes in the open folder: list again at most this often
 _RETRY_MS = 3000           # an unplugged drive: look again this often
 _POLL_MS = 5000            # a network share (not watchable): look again this often
-_PANE_FILTER_MAX = 200
-_PANE_FILTER_MIN = 72        # the search box gives way down to this before the breadcrumb is cut
+_PANE_FILTER_MAX = 170
+_PANE_FILTER_MIN = 28        # the search box gives way down to this before the breadcrumb is cut
 _BIG = 2000                # rows above which the list is repainted rather than told each change
 _HUGE = 20_000             # rows above which typing in the filter waits for a pause
 _FILTER_PAUSE_MS = 180
@@ -690,7 +688,7 @@ class _LocalDelegate(QStyledItemDelegate):
                         hover=view.box_hover_row() == index.row())
             if quiet:
                 painter.setOpacity(0.55)
-            _entry_icon(entry).paint(painter, icon_rect)
+            paint_entry_icon(painter, _entry_icon(entry), icon_rect, entry.is_dir)
             painter.setOpacity(1.0)
             if entry.is_link:
                 badge = QRect(icon_rect.left() - 2, icon_rect.bottom() - 10, 12, 12)
@@ -715,14 +713,14 @@ class _LocalDelegate(QStyledItemDelegate):
             if view.open_hover_row() == index.row():
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(mix(c.surface_hover, c.text, 0.10))
-                r = min(13.0, ow / 2 - 1)
+                r = min(9.0, ow / 2 - 1)
                 painter.drawEllipse(center, r, r)
                 tone = c.text
             elif view.folder_hover_row() == index.row():
                 tone = c.text
             else:
                 tone = c.muted
-            _chevron(painter, center, 4.5, tone, "right", 1.6)
+            _chevron(painter, center, 4, tone, "right", 1.5)
         painter.restore()
 
 
@@ -934,8 +932,8 @@ class _LocalList(QTreeView):
     def drawRow(self, painter: QPainter, option, index) -> None:  # noqa: N802
         row = index.row()
         c = colors(self.palette())
-        r = QRectF(XS, option.rect.top() + 1, self.viewport().width() - 2 * XS,
-                   option.rect.height() - 2)
+        r = QRectF(2, option.rect.top(), self.viewport().width() - 4,
+                   option.rect.height() - 1)
         fill = self.row_fill(row, c)
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
@@ -1188,7 +1186,7 @@ class _CrumbStrip(QWidget):
         self.setCursor(Qt.IBeamCursor)
         self.setToolTip(f"Click to type or paste a location ({keys.current().location_text})")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.setMinimumWidth(80)
+        self.setMinimumWidth(48)
         self._crumbs: list[tuple[str, str]] = []
         self._chips: list[QToolButton] = []
         self._hidden: list[int] = []
@@ -1253,7 +1251,7 @@ class _CrumbStrip(QWidget):
             return
         for chip in chips:
             self._fit(chip, _CHIP_MAX)
-        sep_w = 16
+        sep_w = _CRUMB_SEP
         avail = self.width() - 2 * XS
         widths = [chip.sizeHint().width() for chip in chips]
         more_w = self._more.sizeHint().width()
@@ -1364,7 +1362,7 @@ class _LocationBar(_Field):
         self.edit.setToolTip("Press Enter to go there, Esc to cancel")
         self._stack.addWidget(self.crumbs)
         self._stack.addWidget(self.edit)
-        self.body.setContentsMargins(XS, 1, XS, 1)
+        self.body.setContentsMargins(2, 1, 2, 1)
         self.body.addWidget(self._stack)
         self.crumbs.chip_clicked.connect(self.navigate.emit)
         self.crumbs.edit_requested.connect(self.start_editing)
@@ -1443,15 +1441,16 @@ class _LocationBar(_Field):
 
 # ---- the header's places button ------------------------------------------------------
 class _PlacesButton(QToolButton):
-    """'▣ Downloads ⌄': the place the open folder is in (Downloads, the home
-    folder, a drive…), opening the places menu; 'Places' until known.
-    Painted by hand so the ⌄ always has its own room."""
+    """'▣ This computer ⌄' at the start of the path row: whose files these
+    are, and the menu of places to go (Downloads, the home folder, a drive…).
+    The breadcrumbs beside it say where the open folder is; the tooltip names
+    its place.  Short of room only the icon and ⌄ stay (set_compact)."""
 
-    PAD = S - 2
+    TITLE = "This computer"
+    PAD = XS
     ICON = 16
-    GAP = S - 2
-    ARROW = 10
-    TEXT_MAX = 180
+    GAP = S
+    ARROW = 9
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -1459,26 +1458,39 @@ class _PlacesButton(QToolButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAttribute(Qt.WA_Hover)
-        self.setToolTip("Go to Downloads, your other folders, recent folders or a drive")
         self._label = ""
-        self._shown = ""
+        self._shown = self.TITLE
         self._keyboard_focus = False
-        self.set_place(None, "")
+        self.setFont(font("strong"))
+        self.setIcon(_themed("computer", "computer-laptop", "drive-harddisk"))
+        self.set_place("")
 
-    def set_place(self, icon_: QIcon | None, label: str) -> None:
-        """Show the place the open folder is in ("" goes back to 'Places')."""
+    def set_place(self, label: str) -> None:
+        """Name the place the open folder is in ("": not known yet)."""
         self._label = label
-        if label:
-            self.setIcon(icon_ or _themed("folder"))
-            self._shown = self.fontMetrics().elidedText(label, Qt.ElideMiddle, self.TEXT_MAX)
-            self.setAccessibleName(f"Places: {label}")
-        else:
-            self.setIcon(_themed("bookmarks", "folder-favorites", "folder"))
-            self._shown = "Places"
-            self.setAccessibleName("Places")
-        self.setText(_no_mnemonic(self._shown))      # '&' as is, never a shortcut
-        self.updateGeometry()
-        self.update()
+        self.setAccessibleName(f"{self.TITLE}, places: {label}" if label
+                               else f"{self.TITLE}, places")
+        go = "Go to Downloads, your other folders, recent folders or a drive"
+        self.setToolTip(plain_tooltip(f"{self.TITLE} › {label}\n{go}" if label else go))
+
+    def set_compact(self, on: bool) -> None:
+        shown = "" if on else self.TITLE
+        if shown != self._shown:
+            self._shown = shown
+            self.updateGeometry()
+            self.update()
+
+    def is_compact(self) -> bool:
+        return not self._shown
+
+    def full_width(self) -> int:
+        """How wide it is with its name."""
+        return self._width_for(self.TITLE)
+
+    def _width_for(self, text: str) -> int:
+        # +2: horizontalAdvance() rounds, elidedText() doesn't; never cut by a hair
+        words = self.fontMetrics().horizontalAdvance(text) + 2 + self.GAP if text else 0
+        return self.PAD + self.ICON + self.GAP + words + self.ARROW + self.PAD
 
     def place_label(self) -> str:
         return self._label
@@ -1487,15 +1499,10 @@ class _PlacesButton(QToolButton):
         return self._shown
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        fm = self.fontMetrics()
-        # +2: horizontalAdvance() rounds, elidedText() doesn't; never cut by a hair
-        w = (self.PAD + self.ICON + self.GAP + fm.horizontalAdvance(self._shown) + 2
-             + self.GAP + self.ARROW + self.PAD)
-        return QSize(w, max(30, fm.height() + 12))
+        return QSize(self._width_for(self._shown), control_height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        # Allow the place name to elide before clipping the pane title.
-        return QSize(2 * self.PAD + self.ICON + self.GAP + self.ARROW, self.sizeHint().height())
+        return self.sizeHint()
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._keyboard_focus = event.reason() in _KEYBOARD_REASONS
@@ -1549,16 +1556,20 @@ class _PlacesButton(QToolButton):
 class _ActionBar(QWidget):
     """'3 items · 4.2 GB  Clear                         [⇧ Upload]', one slim
     row like the download bar.  Narrow: the summary shortens; Upload never
-    goes.  (The free space is in the pane's title row, beside the places
-    button, so it never reads as the server's.)"""
+    goes.  With nothing ticked it says how much room this computer's drive
+    has, as a file manager's status bar does: at the start of the row, well
+    away from Upload, so it never reads as the server's."""
 
-    PAD_Y = XS
-    PAD_LEFT = S              # the summary lines up with the list's text, not the pane's edge
+    PAD_Y = 3
+    PAD_LEFT = M              # the summary lines up with the list's tick boxes
+    PAD_RIGHT = S
     CLEAR_GAP = S - _LinkButton.PAD_X
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.summary = _FitLabel(self)
+        self.free = _FitLabel(self)
+        set_role(self.free, "muted")
         self.target = TransferTarget(self)
         self.upload_path = ""
         self.clear_button = _LinkButton("Clear", self)
@@ -1589,11 +1600,12 @@ class _ActionBar(QWidget):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         w = (self.PAD_LEFT + self.summary.natural_width() + self.CLEAR_GAP
-             + self.clear_button.sizeHint().width() + L + self.upload_button.sizeHint().width())
+             + self.clear_button.sizeHint().width() + L + self.upload_button.sizeHint().width()
+             + self.PAD_RIGHT)
         return QSize(w, control_height() + 2 * self.PAD_Y)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(self.upload_button.sizeHint().width() + 120, control_height() + 2 * self.PAD_Y)
+        return QSize(self.upload_button.sizeHint().width() + 80, control_height() + 2 * self.PAD_Y)
 
     def _relayout(self) -> None:
         r = self.rect()
@@ -1606,11 +1618,23 @@ class _ActionBar(QWidget):
             w.setGeometry(QRect(x, round(mid - height / 2), max(0, width), height))
 
         bw = self.upload_button.sizeHint().width()
-        x = r.right() + 1 - bw
+        x = r.right() + 1 - self.PAD_RIGHT - bw
         place(self.upload_button, x, bw, h)
         clear_w = self.clear_button.sizeHint().width() if self._has_ticks else 0
         summary_w = self.summary.natural_width()
         budget = x - M - self.PAD_LEFT
+        free_w = self.free.natural_width() if self.free.fullText() and not self._has_ticks else 0
+        self.free.setVisible(0 < free_w <= budget)
+        if self.free.isVisibleTo(self):
+            place(self.free, self.PAD_LEFT, free_w, self.free.sizeHint().height())
+            room = budget - free_w - L          # the hint only whole, or not at all
+            self.summary.setVisible(room >= summary_w)
+            place(self.summary, self.PAD_LEFT + free_w + L, summary_w,
+                  self.summary.sizeHint().height())
+            self.clear_button.hide()
+            self.target.fit("", 0, 0)
+            return
+        self.summary.show()
         if clear_w and budget < clear_w + self.CLEAR_GAP + 40:
             clear_w = 0
         self.clear_button.setVisible(clear_w > 0)
@@ -1621,6 +1645,11 @@ class _ActionBar(QWidget):
                   self.clear_button.sizeHint().height())
         left = self.PAD_LEFT + sw + (self.CLEAR_GAP + clear_w if clear_w else 0)
         self.target.fit(self.upload_path if self._has_ticks else "", left + L, x - M)
+
+    def refit(self) -> None:
+        """The free space changed: share the row again."""
+        self._relayout()
+        self.updateGeometry()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -1730,45 +1759,20 @@ class LocalPane(QWidget):
     def _build(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(S)
+        outer.setSpacing(0)
 
-        # header: identity and places
-        head = QHBoxLayout()
-        head.setContentsMargins(XS, 0, 0, 0)
-        head.setSpacing(S)
-        self._head_icon = QLabel()
-        self._head_icon.setFixedSize(18, 18)
-        self._title = label("This computer", "strong")
-        self._title.setAccessibleName("This computer")
         self.places_button = _PlacesButton()
         self.places_menu = QMenu(self)
         self.places_menu.setToolTipsVisible(True)
         self.places_menu.aboutToShow.connect(self._on_places_menu)
         self.places_button.setMenu(self.places_menu)
-        # "21.4 GB free" beside the place it's about ("▣ Downloads ⌄"), in
-        # this pane's title row: never next to Upload, where it read as the
-        # server's space.
-        self.free_label = QLabel()
-        self.free_label.setTextFormat(Qt.PlainText)
-        set_role(self.free_label, "muted")
-        self.free_label.hide()                # until the folder's drive is known
-        head.addWidget(self._head_icon, 0, Qt.AlignVCenter)
-        head.addWidget(self._title, 0, Qt.AlignVCenter)
-        head.addStretch(1)
-        head.addWidget(self.free_label, 0, Qt.AlignVCenter)
-        head.addWidget(self.places_button, 0, Qt.AlignVCenter)
-        head_box = QWidget()
-        head_box.setLayout(head)
-        head_box.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
-        outer.addWidget(head_box)
-        self._head_layout, self._head_box = head, head_box
-        self._compact = False
-        self._refresh_head_icon()
 
-        # path bar
+        # One row: whose files these are (and the places), where in them, and
+        # the search.
         bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(XS)
+        bar.setContentsMargins(S, XS, S, XS)
+        bar.setSpacing(2)
+        bar.addWidget(self.places_button)
         self._btn_back = IconButton(_themed("go-previous"), f"Back ({keys.current().back_text})")
         self._btn_back.setAccessibleName("Back")
         self._btn_up = IconButton(_themed("go-up"), f"Up one folder ({keys.current().up_text})")
@@ -1780,7 +1784,7 @@ class LocalPane(QWidget):
         self._filter_box.setMaximumWidth(_PANE_FILTER_MAX)
         self._filter = _FilterEdit()
         self._filter.setAccessibleName("Search the folder on this computer")
-        self._filter_box.body.setContentsMargins(2, 1, XS, 1)
+        self._filter_box.body.setContentsMargins(1, 1, 1, 1)
         self._filter_box.body.addWidget(self._filter)
         self._btn_refresh = IconButton(_themed("view-refresh"), "Refresh (F5)")
         self._btn_refresh.setAccessibleName("Refresh")
@@ -1789,23 +1793,23 @@ class LocalPane(QWidget):
         spin_holder = QWidget()
         sh = QHBoxLayout(spin_holder)
         sh.setContentsMargins(0, 0, 0, 0)
-        self._spinner = Spinner(18)
+        self._spinner = Spinner(16)
         self._spinner.setToolTip("Refreshing…")
         sh.addWidget(self._spinner, 0, Qt.AlignCenter)
         self._refresh_slot.addWidget(spin_holder)
         self._refresh_slot.setFixedSize(self._btn_refresh.sizeHint())
         bar.addWidget(self._btn_back)
         bar.addWidget(self._btn_up)
-        bar.addSpacing(XS)
+        bar.addSpacing(2)
         bar.addWidget(self._loc, 1)
-        bar.addSpacing(XS)
+        bar.addSpacing(2)
         bar.addWidget(self._filter_box, 0)
         bar.addWidget(self._refresh_slot)
         outer.addLayout(bar)
-        self._bar = bar
 
         # list / states
-        self._card = Card(padding=XS, spacing=0)
+        self._card = Card(padding=0, spacing=0)
+        set_role(self._card, "pane")
         self._stack = QStackedWidget()
         self.table = _LocalList(self._model)
         self._state = _StatePage()
@@ -1817,6 +1821,7 @@ class LocalPane(QWidget):
 
         # action bar
         self.action_bar = _ActionBar()
+        self.free_label = self.action_bar.free        # "21.4 GB free"
         outer.addWidget(self.action_bar)
 
         QWidget.setTabOrder(self.places_button, self._btn_back)
@@ -1858,6 +1863,7 @@ class LocalPane(QWidget):
         self._loc.focus_elsewhere.connect(lambda: self.table.setFocus(Qt.OtherFocusReason))
         self._filter.textChanged.connect(self._on_filter)
         self._filter.leave_down.connect(self._focus_list)
+        self._filter.room_changed.connect(self._fit_path_row)
         self._state.action_clicked.connect(self._on_state_action)
         self.action_bar.clear_button.clicked.connect(self.clear_ticks)
         self.action_bar.upload_button.clicked.connect(self._upload_ticked)
@@ -1883,39 +1889,24 @@ class LocalPane(QWidget):
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
-        if event.type() == QEvent.FontChange and hasattr(self, "_head_box"):
-            self._head_box.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
-            self._fit_header()
         if event.type() in (QEvent.PaletteChange, QEvent.StyleChange):
             if hasattr(self, "_state"):
-                self._refresh_head_icon()
                 if self._page and self._page != "list":
                     self._show_page(self._page)      # its picture is a pixmap: redraw it
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self._fit_header()
         self._fit_path_row()
         self._place_drop_hint()
-
-    def _fit_header(self) -> None:
-        """Show a whole free-space figure or put it in the Places description."""
-        space = self.free_label
-        need = (XS + self._head_icon.width() + self._title.sizeHint().width()
-                + space.sizeHint().width() + self.places_button.minimumSizeHint().width()
-                + 3 * S + self.fontMetrics().horizontalAdvance("…"))
-        space.setVisible(bool(space.text()) and self.width() >= need)
-        self.places_button.setAccessibleDescription(space.accessibleName())
 
     def _fit_path_row(self) -> None:
         """A narrow pane: the search box gives way before the current
         folder's breadcrumb is cut (as on the server side)."""
+        self.places_button.set_compact(
+            self.width() < self.places_button.full_width() + PATH_ROOM)
+        self.layout().activate()
         fit_filter_to_path(self._loc, self._filter_box, self._loc.crumbs.needed_width(),
                            _PANE_FILTER_MIN, _PANE_FILTER_MAX)
-
-    def _refresh_head_icon(self) -> None:
-        self._head_icon.setPixmap(_themed("computer", "computer-laptop", "drive-harddisk")
-                                  .pixmap(QSize(18, 18), self.devicePixelRatioF()))
 
     # ---- the contract -------------------------------------------------------------
     def set_folder(self, path: str) -> None:
@@ -2031,25 +2022,6 @@ class LocalPane(QWidget):
 
     def show_hidden(self) -> bool:
         return self._model._show_hidden
-
-    def set_compact_header(self, on: bool) -> None:
-        """DESIGN.md Round 3's layout: no "This computer" row; the places
-        button (naming the current place) starts the path row instead."""
-        on = bool(on)
-        if on == self._compact:
-            return
-        self._compact = on
-        if on:
-            self._head_layout.removeWidget(self.places_button)
-            self._bar.insertWidget(0, self.places_button)
-            self._head_box.hide()
-        else:
-            self._bar.removeWidget(self.places_button)
-            self._head_layout.addWidget(self.places_button, 0, Qt.AlignVCenter)
-            self._head_box.show()
-
-    def is_compact_header(self) -> bool:
-        return self._compact
 
     def set_show_hidden(self, on: bool) -> None:
         on = bool(on)
@@ -2538,7 +2510,8 @@ class LocalPane(QWidget):
             lab.setText("")
             lab.setToolTip("")
             lab.setAccessibleName("")
-            self._fit_header()
+            self.places_button.setAccessibleDescription("")
+            self.action_bar.refit()
             return
         text = f"{friendly_size(free)} free"
         where = "this computer's drive" if drive in ("", "This computer") else shown_name(drive)
@@ -2546,7 +2519,8 @@ class LocalPane(QWidget):
         lab.setText(text)
         lab.setToolTip(plain_tooltip(tip))
         lab.setAccessibleName(f"{text} on {where}")
-        self._fit_header()
+        self.places_button.setAccessibleDescription(lab.accessibleName())
+        self.action_bar.refit()
 
     def _update_upload(self, entries: list[LocalEntry] | None = None) -> None:
         b = self.action_bar.upload_button
@@ -3216,9 +3190,9 @@ class LocalPane(QWidget):
     def _update_places_button(self) -> None:
         place = self.current_place() if self._current else None
         if place is None:
-            self.places_button.set_place(None, "")
+            self.places_button.set_place("")
         else:
-            self.places_button.set_place(_place_icon(place), shown_name(place.label))
+            self.places_button.set_place(shown_name(place.label))
 
     def _on_places_menu(self) -> None:
         self._fill_places_menu()

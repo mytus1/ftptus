@@ -47,6 +47,7 @@ from ..fsinfo import HEADROOM
 from ..humanize import friendly_size
 from ..localfs import shown_name
 from ..paths import DEFAULT_STAGING
+from . import theme
 from .theme import L, M, RADIUS_SM, S, XS, Colors, colors, contrast, font, mix, set_role
 from .widgets import ActionButton, TransferTarget, choose_folder, icon, label, plain_tooltip
 
@@ -59,14 +60,12 @@ NOTHING_SELECTED = "Tick items to download"
 NOT_CONNECTED = "Connect to the server to choose files"
 OFFLINE_PROBLEM = "Not connected to the server"
 
-CONTROL_MIN = 32         # the row's controls: a Breeze combo box / line edit at 10 pt
 READABLE = 4.5           # WCAG AA contrast for normal-size text
 
 
 def control_height() -> int:
-    """Height of the picker, the Download button and the problem chip: a
-    standard Breeze control (32 px at the default font), growing with it."""
-    return max(CONTROL_MIN, QFontMetrics(font("body")).height() + 14)
+    """Height of the picker, the Download button and the problem chip."""
+    return theme.control_height(font("body"))
 
 
 # ---- small helpers ---------------------------------------------------------
@@ -1129,8 +1128,8 @@ class DownloadBar(QFrame):
     PROBLEM_MIN = 180        # …and before the summary gives way
     TITLE_ROOMY = 180        # px of the place name kept before the ⓘ goes (no problem shown)
     TITLE_KEEP = 120         # …and while "Save to" is still shown
-    PAD_X = 0                # no frame: the row lines up with the browser's edges
-    PAD_Y = XS
+    PAD_X = M                # lines up with the list's tick boxes
+    PAD_Y = 3
     SHORT_LINK = "Settings…"
     CLEAR_GAP = S - _LinkButton.PAD_X     # "Clear" sits a word-space after the summary
 

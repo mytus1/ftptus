@@ -2,27 +2,25 @@
 
 ## Resume here
 
-**Work on `codex/desktop-review`.** Both desktop review passes are in
-`fa141b2`. Fixes from the [whole-project review](#whole-project-review)
-are in `1aa570c`. The desktop changes cover the two-pane interface, sign-in, transfer
-recovery, accessibility and resource use. GitHub's default branch
-`main` still points to the published `v1.1.1`. A plain clone opens that
-older code.
+**Work on `main`.** It is the only branch and holds everything since the
+published `v1.1.1`: both desktop review passes (`fa141b2`), the fixes from
+the [whole-project review](#whole-project-review) (`1aa570c`) and the
+[compact interface](#compact-interface). The app calls itself
+`1.2.0-rc.1`, which has not been released. The `v1.1.1` tag keeps the
+released code.
 
 On another machine, start with a fresh checkout.
 
 ```bash
-git clone --branch codex/desktop-review https://github.com/mytus1/ftptus.git
+git clone https://github.com/mytus1/ftptus.git
 cd ftptus
 git status -sb
 git log -3 --oneline --decorate
 ```
 
 In an existing checkout, inspect `git status -sb` first. With a clean
-tree and no divergent commits, run `git fetch origin`,
-`git switch codex/desktop-review` and
-`git merge --ff-only origin/codex/desktop-review`. Preserve any local work
-before switching. Use a fresh checkout for clones that predate the
+tree and no divergent commits, run `git switch main` and
+`git pull --ff-only`. Preserve any local work before switching. Use a fresh checkout for clones that predate the
 repository history restart on 2026-12-05.
 
 Read [AGENTS.md](../AGENTS.md) and follow the
@@ -33,7 +31,7 @@ stay on the build machine. Rebuild from source in a clean checkout.
 ### Next work
 
 1. **Build the first candidate** from a commit that contains the
-   whole-project fixes (`1aa570c` or later), never from `329c583`. The app reports `1.2.0-rc.1`. The Arch
+   [compact interface](#compact-interface), never from `329c583`. The app reports `1.2.0-rc.1`. The Arch
    package and Mac bundle use `1.2.0rc1`, as the
    [versioning checklist](../CONTRIBUTING.md#versioning-review-builds)
    describes. Set the AppStream date to the tag day, commit, then build
@@ -53,6 +51,30 @@ stay on the build machine. Rebuild from source in a clean checkout.
    [SECURITY.md](../SECURITY.md).
 
 [Light theme](images/screenshot-light.png) · [Dark theme](images/screenshot-dark.png) · [Large text](images/large-type.png)
+
+## Compact interface
+
+An audit on 2026-12-23 rendered the window in nine shapes and measured where
+the room went. The old window put 168 px above the first file, used 21 px
+scroll bars and refused to go below 900×640. [DESIGN.md](../DESIGN.md#density)
+has the rules that replaced it.
+
+| Rows in view | Before: files per pane | After | Before: transfers | After |
+| --- | --- | --- | --- | --- |
+| 900×640 | 7 | 14 | 4 | 5 |
+| 1280×720 | 9 | 18 | 5 | 6 |
+| 1440×860 | 12 | 24 | 7 | 6, with 5 in the list |
+| 960×1040 | 16 | 32 | 9 | 6, with 5 in the list |
+
+Settings went from 620×752 with Advanced open to 520×435 with everything
+in view.
+
+Checked on Linux: 1,622 unit tests, 17 skipped; all previews, with
+accessibility at 100%, 150% and 200%; the desktop smoke test; and 142 of 142
+FTP and FTPS checks. The new look has not been seen on a Mac, where the
+Fusion style draws the controls. No package has been built with it.
+`tests/previews/main_window.py` takes `--part sizes`, `--part shapes` or
+`--part work`, so its parts can run at the same time.
 
 ## Build history
 

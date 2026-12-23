@@ -1,9 +1,11 @@
-"""Settings: which server, two plain choices, the technical ones under Advanced.
+"""Settings: one compact form, everything in view at once.
 
-A card at the top says which server the app uses and how it signs in, with
-"Change…" to edit that.  Every option has a one-line explanation in everyday
-words; technical names (connections, logs) appear only inside the collapsed
-Advanced section.  The page scrolls only when the screen is too short for it.
+Names on the left, controls on the right, lined up; under a control at most
+one short line, with the whole explanation in the tooltip (and for screen
+readers).  The first row says which server the app uses and how it signs in,
+with "Change…" to edit that.  The technical options are last, under their own
+title.  Narrow, each name goes above its control.  The page scrolls only when
+the screen is too short for it.
 """
 from __future__ import annotations
 
@@ -14,8 +16,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QSpinBox, QStyle, QToolButton,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QScrollArea, QSizePolicy, QSpinBox, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -24,16 +26,15 @@ from ..config import DEFAULT_PORTS, PROTOCOL_LABELS, STAGING_FSTYPES, Settings
 from ..humanize import friendly_size
 from ..validation import is_anonymous
 from . import theme
-from .theme import L, M, S, XL, XS, font, set_role
-from .onboarding import _Avatar
+from .theme import L, M, S, XS, font, set_role
 from .widgets import (
-    Card, Divider, ElidedLabel, Note, PrimaryButton, SecondaryButton, icon, label, plain_tooltip,
+    Divider, ElidedLabel, Note, PrimaryButton, SecondaryButton, icon, label, plain_tooltip,
 )
 
 # How many transfers (downloads and uploads together: one queue) run side by
 # side (Settings.concurrent_jobs).
 CONCURRENT_CHOICES: tuple[tuple[int, str], ...] = (
-    (1, "One at a time (fastest for each transfer)"),
+    (1, "One at a time"),
     (2, "Two at a time"),
     (3, "Three at a time"),
     (4, "Four at a time"),
@@ -243,24 +244,27 @@ class _Scroller(QScrollArea):
 
 # ---- the dialog ---------------------------------------------------------------
 class SettingsDialog(QDialog):
-    """Which server, notifications and how many transfers at once; Advanced
-    holds the rest.
+    """Which server, how many transfers at once, notifications and the look;
+    then the technical options, titled Advanced.
 
-    on_change_connection: called by the "Change…" button on the server card
-        (the button is hidden when it's None).  The card re-reads `settings`
+    on_change_connection: called by the "Change…" button beside the server
+        (the button is hidden when it's None).  The row re-reads `settings`
         afterwards, so editing them in place shows up straight away.
-    open_advanced: open with Advanced expanded and scrolled into view.
+    open_advanced: open with Advanced in view and the keyboard in it.
 
     Appearance shows at once as it is changed (theme.set_mode); Cancel, Esc
     or closing the dialog puts back the look it opened with.
     """
+
+    WIDTH = 520               # opens this wide
+    STACK_UNDER = 400         # narrower: each name above its control
 
     def __init__(self, settings: Settings, parent: QWidget | None = None,
                  on_change_connection: Callable[[], object] | None = None,
                  open_advanced: bool = False) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(300)
         self._disks: list[_Disk] = []
         self._settings = settings
         self._on_change_connection = on_change_connection
@@ -269,81 +273,57 @@ class SettingsDialog(QDialog):
         self._mode_at_open = theme.current_mode()
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(XL, XL - 4, XL, L + 4)
+        root.setContentsMargins(L, L, L, L)
         root.setSpacing(L)
         self.page = QWidget()
         page = QVBoxLayout(self.page)
         page.setContentsMargins(0, 0, 0, 0)
-        page.setSpacing(L)
+        page.setSpacing(0)
         self.scroller = _Scroller(self.page)
         root.addWidget(self.scroller, 1)
+        # One form for every section, so all the controls line up.
+        form = self.form = QFormLayout()
+        form.setHorizontalSpacing(L)
+        form.setVerticalSpacing(S)
+        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        form.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        page.addLayout(form)
+        page.addStretch(1)
 
         # -- which server ----------------------------------------------------
-        page.addWidget(self._connection_card())
+        self._add_connection()
+        form.addRow(self._rule())
 
         # -- plain options ------------------------------------------------
-        basics = Card(padding=L, spacing=M)
-
-        self.concurrent = QComboBox()
-        self.concurrent.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        for value, text in CONCURRENT_CHOICES:
-            self.concurrent.addItem(text, value)
-        basics.body.addLayout(self._control_row(
-            "&Transfers at the same time",
-            "Downloads and uploads together. Others wait and start by themselves.",
-            self.concurrent))
-
-        basics.body.addWidget(Divider())
-
-        self.notifications = QCheckBox("Show a &notification when a transfer finishes")
-        basics.body.addLayout(self._check_row(
-            self.notifications,
-            "For downloads and uploads. You'll also hear if one couldn't finish."))
-
-        basics.body.addWidget(Divider())
-
-        self.appearance = QComboBox()
-        self.appearance.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        for value, text in APPEARANCE_CHOICES:
-            self.appearance.addItem(text, value)
-        basics.body.addLayout(self._control_row(
-            "App&earance",
-            "Light or dark colours, or the same as the rest of the desktop.",
-            self.appearance))
-        page.addWidget(basics)
+        self.concurrent = self._menu(CONCURRENT_CHOICES)
+        self._add("&Transfers at the same time", self.concurrent,
+                  "Downloads and uploads together. Others wait and start by themselves. "
+                  "One at a time is fastest for each transfer.")
+        self.appearance = self._menu(APPEARANCE_CHOICES)
+        self._add("App&earance", self.appearance,
+                  "Light or dark colours, or the same as the rest of the desktop.")
+        self.notifications = QCheckBox("&Notify me when a transfer finishes")
+        self._add_check(self.notifications,
+                        "For downloads and uploads. You'll also hear if one couldn't finish.")
 
         # -- advanced -------------------------------------------------------
-        adv = Card(padding=L, spacing=M)
-
+        form.addRow(self._rule())
+        self.advanced = label("Advanced", "strong")
+        form.addRow(self.advanced)
         self.segments = self._spin(*SEGMENTS_RANGE)
-        adv.body.addLayout(self._control_row(
-            "&Connections per file",
-            "For downloads: each file is fetched in this many pieces at once. "
-            "16 works well for a server overseas. Uploads send each file on one "
-            "connection.",
-            self.segments))
-        adv.body.addWidget(Divider())
-
+        self._add("&Connections per file", self.segments,
+                  "For downloads: each file is fetched in this many pieces at once. "
+                  "16 works well for a server overseas. Uploads send each file on one "
+                  "connection.", "16 suits a distant server")
         self.parallel = self._spin(*PARALLEL_RANGE)
-        adv.body.addLayout(self._control_row(
-            "&Files at once inside a folder",
-            "When you download or upload a folder, how many of its files go side by side.",
-            self.parallel))
-        adv.body.addWidget(Divider())
-
-        adv.body.addLayout(self._staging_section())
-        adv.body.addWidget(Divider())
-
+        self._add("&Files at once inside a folder", self.parallel,
+                  "When you download or upload a folder, how many of its files go side by side.")
+        self._add_staging()
         self.verbose = QCheckBox("Detailed &logs for troubleshooting")
-        adv.body.addLayout(self._check_row(
-            self.verbose,
-            "Writes much more into each transfer's technical log. "
-            "Only needed when tracking down a problem."))
-
-        self.advanced = Expander("&Advanced", adv)
-        self.advanced.toggled.connect(self._refit)
-        page.addWidget(self.advanced)
-        page.addStretch(1)
+        self._add_check(self.verbose,
+                        "Writes much more into each transfer's technical log. "
+                        "Only needed when tracking down a problem.")
 
         # -- buttons ----------------------------------------------------------
         self.restore_button = SecondaryButton("&Restore defaults")
@@ -359,29 +339,26 @@ class SettingsDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(S)
         row.addWidget(self.restore_button)
-        row.addSpacing(S)
         row.addWidget(self.restored_note, 1)
         row.addWidget(self.cancel_button)
         row.addWidget(self.save_button)
-        root.addSpacing(XS)
         root.addLayout(row)
 
-        self.setTabOrder(self.concurrent, self.notifications)
-        self.setTabOrder(self.notifications, self.appearance)
         self.load(settings)
         # Connected after load(): opening the dialog changes nothing.
         self.appearance.currentIndexChanged.connect(self._preview_appearance)
-        if open_advanced:
-            self.advanced.set_expanded(True)
-        self._fit_now(620)
+        # Its narrowest: names above controls, clear of a scroll bar.
+        self._stack_rows(0)
+        self.page.layout().activate()
+        self.setMinimumWidth(max(300, self.page.minimumSizeHint().width() + 2 * L
+                                 + theme.SCROLL_BAR + S))
+        self._fit_now(self.WIDTH)
 
-    # ---- the server card -------------------------------------------------
-    def _connection_card(self) -> Card:
-        card = Card(padding=L, spacing=0)
-        self.connection_avatar = _Avatar("")
+    # ---- which server ----------------------------------------------------
+    def _add_connection(self) -> None:
         self.connection_title = ElidedLabel("")
         self.connection_title.setFont(font("strong"))
-        self.connection_caption = label("", "caption", "muted")
+        self.connection_caption = label("", "caption", "muted", wrap=True)
         self.change_button = SecondaryButton("C&hange…")
         self.change_button.setAccessibleName("Change server connection")
         self.change_button.setToolTip("Change the server address, user name or how "
@@ -389,18 +366,17 @@ class SettingsDialog(QDialog):
         self.change_button.clicked.connect(self._change_connection)
         self.change_button.setVisible(self._on_change_connection is not None)
         words = QVBoxLayout()
-        words.setSpacing(2)
+        words.setSpacing(0)
         words.addWidget(self.connection_title)
         words.addWidget(self.connection_caption)
-        row = QHBoxLayout()
+        self.connection_box = QWidget()
+        row = QHBoxLayout(self.connection_box)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(M)
-        row.addWidget(self.connection_avatar, 0, Qt.AlignVCenter)
         row.addLayout(words, 1)
         row.addWidget(self.change_button, 0, Qt.AlignVCenter)
-        card.body.addLayout(row)
-        self.connection_card = card
+        self.form.addRow("Server", self.connection_box)
         self.set_connection(self._settings)
-        return card
 
     def set_connection(self, settings: Settings) -> None:
         """Show which server `settings` point at, and how it signs in."""
@@ -428,10 +404,9 @@ class SettingsDialog(QDialog):
             caption = "Add the server details to start transferring files."
             self.change_button.setText("Set &up…")
             self.change_button.setAccessibleName("Set up the server")
-        self.connection_avatar.set_name(user or "?")
         self.connection_title.setText(title)
         self.connection_caption.setText(caption)
-        self.connection_card.setAccessibleName(f"Server: {title}. {caption}")
+        self.connection_box.setAccessibleName(f"Server: {title}. {caption}")
 
     def _change_connection(self) -> None:
         if self._on_change_connection is None:
@@ -450,61 +425,57 @@ class SettingsDialog(QDialog):
         spin = QSpinBox()
         spin.setRange(lo, hi)
         spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        spin.setMinimumWidth(88)
+        spin.setMinimumWidth(72)
+        spin.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         return spin
 
     @staticmethod
-    def _text_block(title: str, caption: str) -> tuple[QLabel, QLabel]:
-        t = label(title, "strong")
-        t.setTextFormat(Qt.PlainText)
-        c = label(caption, "caption", "muted", wrap=True)
-        return t, c
+    def _menu(choices: tuple[tuple[object, str], ...]) -> QComboBox:
+        box = QComboBox()
+        for value, text in choices:
+            box.addItem(text, value)
+        return box
 
-    def _control_row(self, title: str, caption: str, control: QWidget) -> QGridLayout:
-        """Title and explanation on the left, the control on the right."""
-        t, c = self._text_block(title, caption)
-        t.setBuddy(control)
+    @staticmethod
+    def _rule() -> QWidget:
+        """A hairline between sections, with a little air."""
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, XS, 0, XS)
+        lay.addWidget(Divider())
+        return box
+
+    def _add(self, title: str, control: QWidget, explanation: str, hint: str = "") -> None:
+        """A row: the name, its control, and `hint` (one short line) under it.
+        The explanation is the tooltip of both and what a screen reader says."""
+        name = label(title)
+        name.setTextFormat(Qt.PlainText)
+        name.setBuddy(control)
         control.setAccessibleName(_plain(title))
-        control.setAccessibleDescription(caption)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(XL)
-        grid.setVerticalSpacing(2)
-        grid.addWidget(t, 0, 0)
-        grid.addWidget(c, 1, 0)
-        grid.addWidget(control, 0, 1, 2, 1, Qt.AlignRight | Qt.AlignVCenter)
-        grid.setColumnStretch(0, 1)
-        return grid
+        control.setAccessibleDescription(explanation)
+        for w in (name, control):
+            w.setToolTip(plain_tooltip(explanation))
+        if not hint:
+            self.form.addRow(name, control)
+            return
+        beside = QHBoxLayout()
+        beside.setSpacing(M)
+        beside.addWidget(control)
+        beside.addWidget(label(hint, "caption", "muted", wrap=True), 1)
+        self.form.addRow(name, beside)
 
-    def _check_row(self, box: QCheckBox, caption: str) -> QVBoxLayout:
-        """A tick box with its explanation lined up under the words."""
-        box.setAccessibleDescription(caption)
-        style = box.style()
-        indent = (style.pixelMetric(QStyle.PM_IndicatorWidth, None, box)
-                  + style.pixelMetric(QStyle.PM_CheckBoxLabelSpacing, None, box))
-        c = label(caption, "caption", "muted", wrap=True)
-        c.setContentsMargins(indent, 0, 0, 0)
-        lay = QVBoxLayout()
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(2)
-        lay.addWidget(box)
-        lay.addWidget(c)
-        return lay
+    def _add_check(self, box: QCheckBox, explanation: str) -> None:
+        box.setAccessibleDescription(explanation)
+        box.setToolTip(plain_tooltip(explanation))
+        self.form.addRow(box)
 
-    def _staging_section(self) -> QVBoxLayout:
-        title, caption = self._text_block(
-            "&Preparation folder for Windows-formatted drives",
-            "Drives formatted for Windows, often external ones, are slow to download "
-            "onto. Downloads for them are prepared here first, then moved across "
-            "automatically. Pick a disk with room for your biggest download.")
+    def _add_staging(self) -> None:
         self.staging = QComboBox()
         self.staging.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.staging.setMinimumContentsLength(18)
+        self.staging.setMinimumContentsLength(10)
         self.staging.setIconSize(QSize(16, 16))
         self.staging.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.staging.setAccessibleName("Preparation folder")
         self.staging.currentIndexChanged.connect(self._update_staging_status)
-        title.setBuddy(self.staging)
 
         self.browse_button = SecondaryButton("&Browse…")
         self.browse_button.setToolTip("Choose a different folder for preparing downloads")
@@ -515,26 +486,31 @@ class SettingsDialog(QDialog):
         set_role(self.staging_path, "muted")
         self.staging_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
-        self.staging_warning = Note("", "warning")
-        self.staging_warning.hide()
-
         picker = QHBoxLayout()
         picker.setSpacing(S)
         picker.addWidget(self.staging, 1)
         picker.addWidget(self.browse_button)
+        both = QVBoxLayout()
+        both.setSpacing(2)
+        both.addLayout(picker)
+        both.addWidget(self.staging_path)
+        both.addWidget(label("For drives formatted for Windows",
+                             "caption", "muted", wrap=True))
 
-        lay = QVBoxLayout()
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(2)
-        lay.addWidget(title)
-        lay.addWidget(caption)
-        lay.addSpacing(S)
-        lay.addLayout(picker)
-        lay.addSpacing(XS)
-        lay.addWidget(self.staging_path)
-        lay.addSpacing(XS)
-        lay.addWidget(self.staging_warning)
-        return lay
+        why = ("Drives formatted for Windows, often external ones, are slow to download "
+               "onto. Downloads for them are prepared here first, then moved across "
+               "automatically. Pick a disk with room for your biggest download.")
+        name = label("&Preparation folder")
+        name.setTextFormat(Qt.PlainText)
+        name.setBuddy(self.staging)
+        name.setToolTip(plain_tooltip(why))
+        self.staging.setAccessibleName("Preparation folder")
+        self.staging.setAccessibleDescription(why)
+        self.form.addRow(name, both)
+
+        self.staging_warning = Note("", "warning")
+        self.staging_warning.hide()
+        self.form.addRow(self.staging_warning)
 
     # ---- staging picker ---------------------------------------------------
     def _fill_staging(self, current: str) -> None:
@@ -638,7 +614,7 @@ class SettingsDialog(QDialog):
 
     def restore_defaults(self) -> None:
         self.load(Settings())
-        self.restored_note.setText("Back to the defaults. Press Save to keep them.")
+        self.restored_note.setText("Defaults are back. Save to keep them.")
 
     def apply_to(self, settings: Settings) -> None:
         settings.notifications = self.notifications.isChecked()
@@ -681,6 +657,7 @@ class SettingsDialog(QDialog):
     def natural_size(self, width: int | None = None) -> QSize:
         """Width and the height that shows everything without scrolling."""
         lay = self.layout()
+        self._stack_rows(width or self.width())
         self.scroller.updateGeometry()     # drop the layout's cached size hint for it
         lay.invalidate()
         lay.activate()
@@ -694,6 +671,17 @@ class SettingsDialog(QDialog):
         size = self.natural_size(width)
         self.resize(size.width(), min(size.height(), self._max_height()))
 
+    def _stack_rows(self, width: int) -> None:
+        """Each name beside its control, or above it when there's no room."""
+        em = self.fontMetrics().averageCharWidth()
+        narrow = width < max(self.STACK_UNDER, 50 * em)
+        self.form.setRowWrapPolicy(QFormLayout.WrapAllRows if narrow
+                                   else QFormLayout.DontWrapRows)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._stack_rows(event.size().width())
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().showEvent(event)
         if self._reveal_advanced_on_show:
@@ -701,15 +689,12 @@ class SettingsDialog(QDialog):
             QTimer.singleShot(0, self, self.reveal_advanced)
 
     def reveal_advanced(self) -> None:
-        """Open Advanced, scroll it to the top of the view, and focus it."""
-        if not self.advanced.is_expanded():
-            self.advanced.set_expanded(True)
-            self._fit_now()
+        """Bring Advanced into view and put the keyboard in its first option."""
         self.page.layout().activate()
         bar = self.scroller.verticalScrollBar()
         top = self.advanced.mapTo(self.page, QPoint(0, 0)).y()
         bar.setValue(min(bar.maximum(), max(0, top - XS)))
-        self.advanced.button.setFocus(Qt.OtherFocusReason)
+        self.segments.setFocus(Qt.OtherFocusReason)
 
 
 __all__ = ["APPEARANCE_CHOICES", "CONCURRENT_CHOICES", "EDITED_FIELDS", "Expander",

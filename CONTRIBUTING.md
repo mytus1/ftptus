@@ -1,7 +1,7 @@
 # Contributing to FTPtus
 
-The [handoff](docs/review.md#resume-here) identifies the branch to check
-out. Read [Design](DESIGN.md) for interaction rules and the
+Work happens on `main`. The [handoff](docs/review.md#resume-here) says what
+comes next. Read [Design](DESIGN.md) for interaction rules and the
 [guide](docs/guide.md) for expected behavior. The app uses Python 3.12+
 and PySide6. Both Linux and Apple Silicon macOS use lftp for transfers.
 
@@ -156,7 +156,7 @@ vercmp 1:1.2.0rc1-1 1:1.2.0-1
 
 Keep stable download links in the README and guide during candidate testing.
 For an approved stable release, check the final asset names in both docs
-before building. Remove branch-specific notices from both documents.
+before building. Remove the next-version notices from both documents.
 GitHub has replaced the Arch filename's `1:` with `1.`.
 Publish both platforms from the same verified commit. Use an annotated
 `vX.Y.Z` tag, attach both installers and include install instructions and

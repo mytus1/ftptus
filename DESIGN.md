@@ -12,14 +12,42 @@ Keep the setup illustration and the window in the same orientation.
 
 | Area | Purpose | When space is tight |
 | --- | --- | --- |
-| Header | Account and server switcher, connection type and status, settings and menu | Shorten the account in the middle. Keep the switcher arrow and plain FTP warning visible. |
-| Left pane | **This computer** is the source for uploads and the destination for downloads. | Shorten the place name and keep the free-space label clear of the title. |
-| Right pane | Browse the server, choose downloads and see where uploads will go. | Collapse the folder tree before the file list becomes unusable. |
-| Action rows | Keep **Upload** on the left and **Download** on the right. Show selection totals, Clear and the destination. | Prioritize actions, warnings and selection totals over hints. Keep the full destination available to assistive technology. |
-| Transfers | Compact rows with progress, direction and controls. | Shorten the summary, protect the action column and allow horizontal scrolling. |
+| Header | Account and server switcher, connection status beside it, settings and menu. The title bar already names the app. | Shorten the account in the middle. "Connected" becomes its dot; anything else keeps its words. Keep the plain FTP warning visible. |
+| Left pane | **This computer** is the source for uploads and the destination for downloads. | Its name shortens to its icon, the search box to its magnifier. The current folder stays whole. |
+| Right pane | Browse the server, choose downloads and see where uploads will go. | As the left pane. Collapse the folder tree before the file list becomes unusable. |
+| Action rows | Keep **Upload** on the left and **Download** on the right. Show selection totals, Clear and the destination. With nothing ticked, the left row starts with this computer's free space. | Prioritize actions, warnings and selection totals over hints. Keep the full destination available to assistive technology. |
+| Transfers | Compact rows with progress, direction and controls. | To, Size, Time left, Speed and Progress step aside in that order. Status then shows the percentage. Never scroll sideways. |
+
+### Density
+
+The room belongs to files. Before adding a row, a frame or a margin, ask
+what it tells the reader that nothing else does.
+
+- Each pane has one row above its list: whose files, where, search.
+- Areas meet at a hairline. Keep cards for grouped facts in dialogs.
+- Heights come from the font: `theme.list_row_height()` for rows and
+  `theme.control_height()` for buttons and fields. Larger text gets more room.
+- Scroll bars are 10 px, without arrows or a track. They darken and widen
+  under the pointer.
+- Transfers is as tall as its rows, up to 30% of the window. It grows as
+  transfers are added and shrinks only when it is empty.
+
+### Window shapes
+
+`main_window.arrangement_for` picks one from the window's size. The smallest
+window is 340×300.
+
+| Arrangement | When | Layout |
+| --- | --- | --- |
+| wide | 680 px or wider | The panes side by side, Transfers below |
+| low | Under 520 px tall and at least 1150 px wide | All three side by side |
+| stacked | Narrower than 680 px and at least 580 px tall | One above the other |
+| single | Smaller than that | One at a time, chosen with tabs |
 
 Use horizontal and vertical splitters with visible handles. Preserve
-the user's pane sizes. Highlight the action on the side with ticks. If
+the user's pane sizes. Each arrangement keeps its own, and only the wide
+ones are saved. Notices and connection problems must show in every
+arrangement. Highlight the action on the side with ticks. If
 both sides have ticks, the side most recently added to gets the accent.
 
 ## Words and visual language
@@ -42,6 +70,13 @@ both sides have ticks, the side most recently added to gets the accent.
   in the middle and expose the full text on demand. Announce errors and
   transient messages without moving focus.
 
+## Settings
+
+One form, everything in view, controls lined up. A control gets at most a
+short hint beside or below it. The full explanation is its tooltip and accessible
+description. Technical options come last, under **Advanced**. When narrow,
+each name goes above its control.
+
 ## Setup and switching servers
 
 The first visit introduces the two panes, then requests connection
@@ -50,8 +85,8 @@ rclone details to be reviewed. A pasted URL may fill an empty start
 folder. Ignore embedded passwords and preserve encryption choices.
 
 Prefer SSH keys for SFTP. Explain first-use identity checks and allow a
-password fallback. **Remember on this computer** starts unchecked in the
-review build. A switch must invalidate old prompts, password lookups,
+password fallback. **Remember on this computer** starts unchecked.
+A switch must invalidate old prompts, password lookups,
 save choices and reconnect timers. Keep a visible connection state while
 the new attempt runs. Offer recovery actions in one place.
 
@@ -153,7 +188,8 @@ See the [shortcut table](docs/guide.md#keyboard-shortcuts) and
 ## Reviewing changes
 
 Use `tests/previews/_harness.py` with fake listings, drives and accounts.
-Inspect light and dark views around 900 px and 1100–1400 px, long names,
+Inspect light and dark views around 900 px and 1100–1400 px, each
+[window shape](#window-shapes), long names,
 large text, keyboard navigation, errors and empty states. Check both
 short and long transfer lists. Follow the
 [test instructions](CONTRIBUTING.md#running-the-checks) for scale factors,

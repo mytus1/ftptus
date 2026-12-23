@@ -274,10 +274,10 @@ def main() -> int:
 
     # ---- readability on the real desktop theme ----
     bg = w.palette().color(QPalette.Window)
-    title = w.header.title.palette().color(QPalette.WindowText)
-    sub = w.header.subtitle.palette().color(QPalette.WindowText)
+    title = w.browser.pane_title.title.palette().color(QPalette.WindowText)
+    sub = w.local_pane.free_label.palette().color(QPalette.WindowText)
     c1, c2 = abs(title.lightness() - bg.lightness()), abs(sub.lightness() - bg.lightness())
-    check("header title is clearly readable", c1 >= 100, f"lightness difference {c1}")
+    check("a pane's name is clearly readable", c1 >= 100, f"lightness difference {c1}")
     check("secondary text is readable", c2 >= 50, f"lightness difference {c2}")
 
     _harness.pump(0.3)

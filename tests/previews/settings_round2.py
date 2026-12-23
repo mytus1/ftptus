@@ -2,10 +2,11 @@
 
     python tests/previews/settings_round2.py [--checks-only]
 
-Covers the server card at the top ("user on sftp.example.com",
+Covers the server row at the top ("user on sftp.example.com",
 "Signs in automatically" / "Signs in with a password", Change…), the
-`open_advanced` option (expanded and scrolled into view, also on a short
-laptop screen), and that apply_to / Restore defaults still round-trip.
+one form with every option in view, the narrow layout (names above their
+controls), the `open_advanced` option (in view, also on a very short screen),
+and that apply_to / Restore defaults still round-trip.
 Offscreen on a fake 1920×1080 screen, no network, no real drives or rclone.
 """
 import json
@@ -53,6 +54,7 @@ sys.excepthook = lambda kind, value, _tb: PY_ERRORS.append(f"{kind.__name__}: {v
 USER, HOST = _harness.USER, _harness.HOST
 STAGING = str(_harness.HOME / ".cache/ftptus/staging")
 LAPTOP_MAX = 768 - 44 - 48      # a 1366×768 laptop: panel, then room for the title bar
+SHORT_MAX = 300                 # far shorter than any screen: it has to scroll
 
 failures: list[str] = []
 
@@ -143,57 +145,66 @@ def checks() -> None:
     dispose(dlg)
     # Without a callback the Tab order is exactly what it was before Round 2.
     dlg = SettingsDialog(settings())
-    dlg.advanced.set_expanded(True)
     dlg.show()
     pump(0.05)
     order = tab_chain(dlg)
-    check(order == ["Transfers at the same time",
-                    "Show a notification when a transfer finishes", "Appearance", "Advanced",
+    check(order == ["Transfers at the same time", "Appearance",
+                    "Notify me when a transfer finishes",
                     "Connections per file", "Files at once inside a folder",
                     "Preparation folder", "Browse…", "Detailed logs for troubleshooting",
-                    "Restore defaults", "Cancel", "Save"], f"Tab order unchanged: {order}")
+                    "Restore defaults", "Cancel", "Save"], f"Tab follows the form, top to bottom: {order}")
+    dispose(dlg)
+
+    # -- everything in view at once -------------------------------------------
+    dlg = SettingsDialog(settings(), on_change_connection=lambda: None)
+    natural = dlg.natural_size().height()
+    check(dlg.height() == natural <= 460,
+          f"every option without scrolling, in at most 460 px ({dlg.width()}×{natural})")
+    check(natural <= LAPTOP_MAX, "it fits a small laptop's screen")
+    dlg.show()
+    pump(0.1)
+    check(dlg.scroller.verticalScrollBar().maximum() == 0, "nothing to scroll")
+    options = (dlg.concurrent, dlg.appearance, dlg.notifications, dlg.segments, dlg.parallel,
+               dlg.staging, dlg.verbose)
+    check(all(in_view(dlg, w) for w in options), "every option is in view")
+    lefts = {w.mapTo(dlg, QPoint(0, 0)).x() for w in (dlg.concurrent, dlg.appearance,
+                                                      dlg.segments, dlg.parallel, dlg.staging)}
+    check(max(lefts) - min(lefts) <= 1, f"the controls line up ({sorted(lefts)})")
+    dispose(dlg)
+
+    # -- narrow: names above their controls, nothing cut off -------------------
+    dlg = SettingsDialog(settings(), on_change_connection=lambda: None)
+    dlg.resize(dlg.minimumWidth(), 420)
+    dlg.show()
+    pump(0.1)
+    check(dlg.width() <= 340, f"goes down to {dlg.width()} px wide")
+    view = dlg.scroller.viewport()
+    check(dlg.page.width() <= view.width(), "narrow: nothing is cut off at the right")
+    name = dlg.form.labelForField(dlg.concurrent)
+    check(name.mapTo(dlg, QPoint(0, 0)).y() < dlg.concurrent.mapTo(dlg, QPoint(0, 0)).y()
+          and abs(name.x() - dlg.concurrent.x()) <= 2, "narrow: each name is above its control")
     dispose(dlg)
 
     # -- open_advanced --------------------------------------------------------
-    dlg = SettingsDialog(settings(), open_advanced=False)
-    check(not dlg.advanced.is_expanded(), "Advanced is closed by default")
-    natural = dlg.natural_size(620).height()
-    check(dlg.height() == natural, f"fits its content when the screen allows ({natural} px)")
-    dispose(dlg)
-
     dlg = SettingsDialog(settings(), open_advanced=True)
-    check(dlg.advanced.is_expanded(), "open_advanced=True: Advanced is expanded")
     dlg.show()
     pump(0.1)
-    check(dlg.scroller.verticalScrollBar().maximum() == 0, "tall screen: nothing to scroll")
     check(in_view(dlg, dlg.advanced) and in_view(dlg, dlg.staging),
-          "tall screen: Advanced and the preparation folder are in view")
-    check(dlg.focusWidget() is dlg.advanced.button, "keyboard focus is on Advanced")
+          "open_advanced: Advanced and the preparation folder are in view")
+    check(dlg.focusWidget() is dlg.segments, "keyboard focus is on Advanced's first option")
     dispose(dlg)
 
     dlg = SettingsDialog(settings(), open_advanced=True)
-    dlg._max_height = lambda: LAPTOP_MAX
-    dlg._fit_now(620)
+    dlg._max_height = lambda: SHORT_MAX
+    dlg._fit_now()
     dlg.show()
     pump(0.1)
     bar = dlg.scroller.verticalScrollBar()
-    check(dlg.height() == LAPTOP_MAX, f"short screen: the dialog stops at {LAPTOP_MAX} px")
+    check(dlg.height() == SHORT_MAX, f"short screen: the dialog stops at {SHORT_MAX} px")
     check(bar.maximum() > 0 and bar.value() > 0, "short screen: the page scrolls to Advanced")
-    check(in_view(dlg, dlg.advanced.button) and in_view(dlg, dlg.staging),
-          "short screen: Advanced and the preparation folder are in view")
+    check(in_view(dlg, dlg.advanced) and in_view(dlg, dlg.segments),
+          "short screen: Advanced is in view")
     check(dlg.save_button.isVisible(), "short screen: Save stays visible below the page")
-    dispose(dlg)
-
-    dlg = SettingsDialog(settings())
-    dlg.show()
-    pump(0.05)
-    before = dlg.height()
-    dlg.advanced.set_expanded(True)
-    pump(0.1)
-    check(dlg.height() > before, "opening Advanced by hand grows the dialog")
-    dlg.advanced.set_expanded(False)
-    pump(0.1)
-    check(dlg.height() == before, "closing it shrinks it back")
     dispose(dlg)
 
     # -- apply_to / load / restore_defaults still round-trip -------------------
@@ -260,13 +271,12 @@ def render() -> None:
                             open_advanced=True), "open-advanced")
         dlg = SettingsDialog(settings("key"), on_change_connection=lambda: None,
                              open_advanced=True)
-        dlg._max_height = lambda: LAPTOP_MAX
-        dlg._fit_now(620)
-        take(dlg, "open-advanced-laptop")
+        dlg._max_height = lambda: SHORT_MAX
+        dlg._fit_now()
+        take(dlg, "open-advanced-short")
         dlg = SettingsDialog(settings("password"), on_change_connection=lambda: None,
                              open_advanced=True)
-        dlg.setMinimumWidth(0)
-        dlg._fit_now(560)
+        dlg._fit_now(dlg.minimumWidth())
         take(dlg, "narrow")
 
 

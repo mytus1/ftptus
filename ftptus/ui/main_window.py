@@ -33,8 +33,8 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QEvent, QObject, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
-    QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QFrame, QHBoxLayout, QMainWindow, QMenu, QMessageBox,
+    QPushButton, QSizePolicy, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .. import APP_TITLE, credentials, hostkey, notify
@@ -48,7 +48,7 @@ from ..places import describe, missing_drive, not_answering
 from ..sftp import Listing, RemoteEntry, SftpBackend
 from ..validation import has_control_chars, has_direction_override, is_safe_remote_name
 from . import keys, theme
-from .browser import _FIELD_HEIGHT, BrowserPanel
+from .browser import BrowserPanel
 from .conflict_dialog import KEEP, REPLACE, SKIP, ConflictDialog, shown
 from .details_dialog import AboutDialog, DetailsDialog
 from .download_bar import DownloadBar
@@ -60,10 +60,10 @@ from .onboarding import (
 )
 from .servers_dialog import ServersDialog, server_detail
 from .settings_dialog import SettingsDialog
-from .theme import L, M, S, XS
+from .theme import M, S, XS
 from .widgets import (
     ElidedLabel, IconButton, Note, SecondaryButton, Splitter, StatusPill, Toast, icon,
-    label, let_go, plain_tooltip, tinted,
+    label, let_go, plain_tooltip,
 )
 
 log = logging.getLogger(__name__)
@@ -75,10 +75,28 @@ NOT_CONNECTED_PAGE = "Not connected to the server"
 CONNECTION_SETTINGS = "Connection settings"     # the banner's button that opens them
 
 # How the window is shared until the person moves a splitter themselves.
-SERVER_SHARE = 0.65        # the server pane has the folder tree beside its list
-TRANSFERS_SHARE = 0.36     # the Transfers list, once it has something in it
-MIN_WIDTH, MIN_HEIGHT = 900, 640     # fits half of a 1920 px screen (KDE's half is 960)
-LOCAL_MIN_W, SERVER_MIN_W = 330, 470
+HANDLE = 5                 # a splitter's handle, a hairline in its middle
+SERVER_SHARE = 0.63        # the server pane has the folder tree beside its list
+TRANSFERS_SHARE = 0.3      # the Transfers list, once it has something in it
+TRANSFERS_ROWS = 4         # …and room for at least this many transfers
+MIN_WIDTH, MIN_HEIGHT = 340, 300     # a strip beside another window
+LOCAL_MIN_W, SERVER_MIN_W = 260, 340
+
+# How the window arranges its three parts, by its shape (arrangement_for):
+#   wide     the two panes side by side, Transfers under them
+#   low      short and very wide: all three side by side
+#   stacked  tall and narrow: one above the other
+#   single   small: one at a time, with a row of tabs
+WIDE_FROM = 680            # px of width for two panes side by side
+LOW_UNDER, LOW_FROM = 520, 1150    # lower than this and at least this wide: "low"
+STACKED_FROM = 580         # px of height for all three above each other
+
+
+def arrangement_for(width: int, height: int) -> str:
+    if width < WIDE_FROM:
+        return "stacked" if height >= STACKED_FROM else "single"
+    return "low" if height < LOW_UNDER and width >= LOW_FROM else "wide"
+
 
 # A connection failure about something in the connection details (the
 # address, the port, the user, the kind of connection, the start folder):
@@ -324,7 +342,7 @@ class _ServerButton(QPushButton):
         theme.set_role(self, "server-switch")
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         row = QHBoxLayout(self)
-        row.setContentsMargins(M, XS, M, XS)
+        row.setContentsMargins(M, 0, M, 0)
         row.setSpacing(S)
         self.account = ElidedLabel()
         self.arrow = label("▾", role="muted")
@@ -335,40 +353,34 @@ class _ServerButton(QPushButton):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(self.account.sizeHint().width() + 2 * M + S + self.arrow.sizeHint().width(),
-                     max(32, self.fontMetrics().height() + M))
+                     theme.control_height(self.font()))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(100, self.sizeHint().height())
+        return QSize(72, self.sizeHint().height())
 
 
 class HeaderBar(QFrame):
-    """App name, who we're connected to, connection status and the menus."""
+    """Who we're connected to, how that is going, and the menus.  (The window's
+    title bar has the app's name.)"""
 
     connect_clicked = Signal()
     settings_clicked = Signal()
     servers_clicked = Signal()       # the server switcher was activated
-
-    LOGO = 30
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         # One slim row (DESIGN.md, Round 3): the room goes to the file lists.
         lay = QHBoxLayout(self)
         theme.set_role(self, "masthead")
-        lay.setContentsMargins(L, S, M, S)
+        lay.setContentsMargins(S, XS, S, XS)
         lay.setSpacing(S)
 
-        self.logo = QLabel()
-        self.logo.setFixedSize(self.LOGO, self.LOGO)
-        self._draw_logo()
-        theme.set_role(self.logo, "app-icon")
-        self.logo.setAlignment(Qt.AlignCenter)
-        self.title = label(APP_TITLE, "heading")
         self.switcher = _ServerButton()
         self.switcher.clicked.connect(self.servers_clicked.emit)
         self.subtitle = self.switcher.account
         self.protocol = label("", "strong", role="muted")
         self.protocol.hide()
+        self._plain = False                  # FTP without encryption
         self._switchable = False
 
         self.pill = StatusPill("Not connected", "idle")
@@ -382,28 +394,27 @@ class HeaderBar(QFrame):
                                            "open-menu"), "Menu")
         self.menu_button.setPopupMode(IconButton.InstantPopup)
 
-        lay.addWidget(self.logo, 0, Qt.AlignVCenter)
-        lay.addWidget(self.title, 0, Qt.AlignVCenter)
-        lay.addSpacing(XS)
+        # The server, and beside it how the connection to it is going.
         lay.addWidget(self.switcher, 0, Qt.AlignVCenter)
-        lay.addStretch(1)
-        lay.addWidget(self.protocol, 0, Qt.AlignVCenter)
         lay.addWidget(self.pill, 0, Qt.AlignVCenter)
+        lay.addWidget(self.protocol, 0, Qt.AlignVCenter)
         lay.addWidget(self.action, 0, Qt.AlignVCenter)
-        lay.addSpacing(XS)
+        lay.addStretch(1)
         lay.addWidget(self.settings_button, 0, Qt.AlignVCenter)
         lay.addWidget(self.menu_button, 0, Qt.AlignVCenter)
 
-    def _draw_logo(self) -> None:
-        self.logo.setPixmap(tinted(icon("download", "go-down"), theme.colors().accent_text,
-                                   20, self.devicePixelRatioF()))
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._fit()
 
-    def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        super().changeEvent(event)
-        # The logo is a pixmap from the icon theme: draw it again after a
-        # light/dark switch, or it stays dark-on-dark.
-        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange) and hasattr(self, "logo"):
-            self._draw_logo()
+    def _fit(self) -> None:
+        """Narrow: "Connected" becomes its dot, "SFTP" goes (never the plain
+        FTP warning) and Settings is in the ☰ menu alone."""
+        em = self.fontMetrics().averageCharWidth()
+        self.pill.set_compact(self.width() < 62 * em)
+        self.protocol.setVisible(bool(self.protocol.text())
+                                 and (self._plain or self.width() >= 62 * em))
+        self.settings_button.setVisible(self.width() >= 52 * em)
 
     def set_state(self, state: str, who: str = "", offer_action: bool = True) -> None:
         """state: idle / connecting / reconnecting / connected / failed / lost.
@@ -448,49 +459,47 @@ class HeaderBar(QFrame):
         plain = protocol == "ftp"
         self.protocol.setText("FTP, not encrypted" if plain else SHORT_PROTOCOL.get(protocol, ""))
         theme.set_role(self.protocol, "warning" if plain else "muted")
-        self.protocol.setVisible(bool(self.protocol.text()))
+        self._plain = plain
+        self._fit()
 
 
-class PaneTitle(QWidget):
-    """The server pane's title row: [server icon] Server  sftp.example.com,
-    as tall as "This computer"'s, so the two panes line up."""
+class _PartTabs(QWidget):
+    """"This computer | Server | Transfers" for a window too small to show
+    them together (the "single" arrangement)."""
 
-    def __init__(self, title: str, icon_names: tuple[str, ...],
-                 parent: QWidget | None = None) -> None:
+    chosen = Signal(str)            # "local" / "server" / "transfers"
+    PARTS = (("local", "This computer"), ("server", "Server"), ("transfers", "Transfers"))
+
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._names = icon_names
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(XS, 0, 0, 0)
-        lay.setSpacing(S)
-        self.icon_label = QLabel()
-        self.icon_label.setFixedSize(18, 18)
-        self.title = label(title, "strong")
-        self.title.setAccessibleName(title)
-        self.detail = ElidedLabel()
-        theme.set_role(self.detail, "muted")
-        self.detail.setMinimumWidth(0)
-        lay.addWidget(self.icon_label, 0, Qt.AlignVCenter)
-        lay.addWidget(self.title, 0, Qt.AlignVCenter)
-        lay.addWidget(self.detail, 1, Qt.AlignVCenter)
-        self.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
-        self._draw_icon()
+        self.setAccessibleName("Show")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(S, XS, S, 0)
+        row.setSpacing(2)
+        self._group = QButtonGroup(self)
+        self.buttons: dict[str, QToolButton] = {}
+        for key, text in self.PARTS:
+            b = QToolButton()
+            theme.set_role(b, "tab")
+            b.setText(text)
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.StrongFocus)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.clicked.connect(lambda _on=False, k=key: self.chosen.emit(k))
+            self._group.addButton(b)
+            self.buttons[key] = b
+            row.addWidget(b, 1)
+        self.buttons["server"].setChecked(True)
 
-    def set_detail(self, text: str) -> None:
-        self.detail.setText(text)
-        self.detail.setAccessibleName(text)
-        self.detail.setToolTip(plain_tooltip(text))
+    def current(self) -> str:
+        return next(k for k, b in self.buttons.items() if b.isChecked())
 
-    def _draw_icon(self) -> None:
-        self.icon_label.setPixmap(icon(*self._names).pixmap(QSize(18, 18),
-                                                             self.devicePixelRatioF()))
+    def set_current(self, key: str) -> None:
+        self.buttons[key].setChecked(True)
 
-    def changeEvent(self, event) -> None:  # noqa: N802
-        super().changeEvent(event)
-        if event.type() == QEvent.FontChange:
-            self.setFixedHeight(max(_FIELD_HEIGHT, self.fontMetrics().height() + 12))
-        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange) \
-                and hasattr(self, "icon_label"):
-            self._draw_icon()
+    def set_transfers(self, going: int) -> None:
+        """How many are on their way, so the other two tabs say so."""
+        self.buttons["transfers"].setText(f"Transfers · {going}" if going else "Transfers")
 
 
 class _HostKeyScan(QObject):
@@ -773,7 +782,7 @@ class MainWindow(QMainWindow):
         # Until the person drags a splitter, the window shares itself by need.
         self._panes_moved = bool(settings.pane_split_moved)
         self._split_moved = bool(settings.splitter_moved)
-        self._transfers_small: bool | None = None    # the empty Transfers list kept small
+        self._transfers_rows: int | None = None    # how many the Transfers list has room for
         self._notice_action = None                   # what the notice's action does
 
         self._build()
@@ -811,7 +820,7 @@ class MainWindow(QMainWindow):
         self.banner_retry = SecondaryButton("Try again")
         self.banner_second = SecondaryButton("Settings")
         row = QHBoxLayout()
-        row.setSpacing(S)
+        row.setSpacing(XS)
         row.addWidget(self.banner_retry)
         row.addWidget(self.banner_second)
         self.banner.layout().addLayout(row)
@@ -836,25 +845,21 @@ class MainWindow(QMainWindow):
         self.downloads = DownloadsPanel(self.manager)
 
         left = QWidget()
-        left.setMinimumWidth(LOCAL_MIN_W)
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(0)
         lv.addWidget(self.local_pane, 1)
 
         right = QWidget()
-        right.setMinimumWidth(SERVER_MIN_W)
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
-        rv.setSpacing(S)                         # as LocalPane's own rows
-        self.server_title = PaneTitle("Server", ("network-server", "folder-remote", "network-workgroup"))
-        rv.addWidget(self.server_title)
+        rv.setSpacing(0)                         # as LocalPane's own rows
         rv.addWidget(self.browser, 1)
         rv.addWidget(self.download_bar)
 
         self.panes = Splitter(Qt.Horizontal)
         self.panes.setChildrenCollapsible(False)
-        self.panes.setHandleWidth(L)
+        self.panes.setHandleWidth(HANDLE)
         self.panes.addWidget(left)
         self.panes.addWidget(right)
         # A wider or narrower window keeps the panes' shares.
@@ -863,12 +868,9 @@ class MainWindow(QMainWindow):
         self._left, self._right = left, right
 
         top = QWidget()
-        top.setMinimumHeight(300)
         top_lay = QVBoxLayout(top)
-        top_lay.setContentsMargins(L, XS, L, 0)
-        top_lay.setSpacing(S)
-        top_lay.addWidget(self.banner)
-        top_lay.addWidget(self.tip)
+        top_lay.setContentsMargins(0, 0, 0, 0)
+        top_lay.setSpacing(0)
         top_lay.addWidget(self.panes, 1)
         self._top = top
 
@@ -879,19 +881,17 @@ class MainWindow(QMainWindow):
         top.installEventFilter(self)
 
         bottom = QWidget()
-        bottom.setMinimumHeight(110)
         bottom_lay = QVBoxLayout(bottom)
-        bottom_lay.setContentsMargins(L, 0, L, L)
+        bottom_lay.setContentsMargins(0, 0, 0, 0)
         bottom_lay.addWidget(self.downloads)
         self._bottom = bottom
 
-        self.split = Splitter(Qt.Vertical, inset=L)
+        self.split = Splitter(Qt.Vertical)
         self.split.setChildrenCollapsible(False)
-        self.split.setHandleWidth(10)
+        self.split.setHandleWidth(HANDLE)
         self.split.addWidget(top)
         self.split.addWidget(bottom)
-        self.split.setStretchFactor(0, 16)
-        self.split.setStretchFactor(1, 9)
+        self._stretch_split(True)
         # The person moving a splitter: from then on their shares are kept.
         self.panes.splitterMoved.connect(self._on_panes_moved)
         self.split.splitterMoved.connect(self._on_split_moved)
@@ -900,9 +900,20 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(central)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
+        self.tabs = _PartTabs()
+        self.tabs.hide()
+        self.tabs.chosen.connect(lambda _key: self._show_parts())
         lay.addWidget(self.header)
+        lay.addWidget(self.tabs)
+        lay.addWidget(self.banner)               # over every part, whichever is shown
+        lay.addWidget(self.tip)
         lay.addWidget(self.split, 1)
         self.setCentralWidget(central)
+        self.arrangement = "wide"
+        # Each arrangement's splitters as they were left: (panes, split).
+        self._shares: dict[str, tuple[str, str]] = {}
+        self._moved_elsewhere: set[tuple[str, str]] = set()
+        self._limit_parts()
 
     def _actions(self) -> None:
         menu = QMenu(self)
@@ -1019,6 +1030,9 @@ class MainWindow(QMainWindow):
         self.manager.job_finished.connect(self._on_job_finished)
         self.manager.schedule_reached.connect(self._on_schedule_reached)
         self.manager.job_changed.connect(self._schedule_title)
+        self.manager.job_changed.connect(
+            lambda *_: self.tabs.isVisible()
+            and self.tabs.set_transfers(self._jobs_running()))
         self.manager.jobs_reset.connect(self._schedule_title)
         for sig in (self.manager.job_added, self.manager.job_removed, self.manager.jobs_reset):
             sig.connect(self._on_transfers_changed)
@@ -1055,7 +1069,6 @@ class MainWindow(QMainWindow):
     def _update_server_title(self) -> None:
         s = self.settings
         self.header.set_protocol(s.protocol if s.is_configured else "")
-        self.server_title.set_detail(s.host if s.is_configured else "Not set up yet")
 
     def _start_folder(self) -> str:
         """The server start folder: the connection's resolved, absolute one
@@ -1112,6 +1125,10 @@ class MainWindow(QMainWindow):
         """A short message over the bottom of the panes (nothing moves for
         it), with an action link when `action` is (words, callable)."""
         self._notice_action = action[1] if action else None
+        # Over the panes, or over Transfers where that's all there is.
+        host = self._bottom if self._top.isHidden() else self._top
+        if self.notice.parentWidget() is not host:
+            self.notice.setParent(host)
         self.notice.show_message(text, kind, seconds, action[0] if action else "")
         self._place_notice()
         self._announce(self.notice, f"{text} {action[0]}" if action else text)
@@ -1119,7 +1136,10 @@ class MainWindow(QMainWindow):
     def _place_notice(self) -> None:
         """Over the bottom of the panes' lists, above their action rows, so
         it never covers the Upload or Download button."""
-        top = self._top
+        top = self.notice.parentWidget()
+        if top is not self._top:
+            self.notice.place(top.rect())
+            return
         panes = self.panes.geometry()
         bars = [w for w in (self.local_pane.action_bar, self.download_bar) if w.isVisible()]
         bottom = min((w.mapTo(top, w.rect().topLeft()).y() for w in bars),
@@ -1606,6 +1626,7 @@ class MainWindow(QMainWindow):
         if not self.backend.is_connected:
             self._flash("Connect to the server to see it there.", "warning")
             return
+        self._show_part("server")
         self.browser.show_on_server(path)
 
     def _current_server_key(self) -> tuple:
@@ -2499,16 +2520,85 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _restore_splitter(splitter: QSplitter, state: str) -> bool:
+        # The saved state carries the handle's width and the direction too
+        # (an earlier version's were others): only the shares are wanted.
+        way = splitter.orientation()
         try:
             return bool(splitter.restoreState(QByteArray.fromBase64(state.encode())))
         except (ValueError, TypeError):
             return False
+        finally:
+            splitter.setOrientation(way)
+            splitter.setHandleWidth(HANDLE)
+            splitter.setChildrenCollapsible(False)
+
+    # ---- the window's shape --------------------------------------------------------
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        if hasattr(self, "arrangement"):
+            self._arrange()
+
+    def _arrange(self) -> None:
+        """Follow the window's shape (arrangement_for).  Each arrangement
+        keeps its own shares, so passing through another one (a window
+        snapped narrow and back) changes nothing."""
+        want = arrangement_for(self.width(), self.height())
+        if want == self.arrangement:
+            return
+        self._shares[self.arrangement] = (self._encoded(self.panes), self._encoded(self.split))
+        self.arrangement = want
+        self.panes.setOrientation(Qt.Vertical if want == "stacked" else Qt.Horizontal)
+        self.split.setOrientation(Qt.Horizontal if want == "low" else Qt.Vertical)
+        self._limit_parts()
+        self._show_parts()
+        self._transfers_rows = None
+        # Shares the person set come back; the others are worked out afresh.
+        panes, split = self._shares.get(want, ("", ""))
+        if not (self._was_moved("panes") and self._restore_splitter(self.panes, panes)):
+            self._initial_panes()
+        if not (self._was_moved("split") and self._restore_splitter(self.split, split)):
+            self._initial_split()
+
+    def _was_moved(self, which: str) -> bool:
+        """Did the person move this splitter in the arrangement shown now?"""
+        if self.arrangement == "wide":           # remembered between runs
+            return self._panes_moved if which == "panes" else self._split_moved
+        return (self.arrangement, which) in self._moved_elsewhere
+
+    def _limit_parts(self) -> None:
+        """The least each part is dragged or squeezed down to."""
+        side_by_side = self.arrangement in ("wide", "low")
+        line = theme.list_row_height()
+        few = theme.control_height() * 2 + 5 * line
+        self._left.setMinimumSize(LOCAL_MIN_W if side_by_side else 0,
+                                  few if self.arrangement == "stacked" else 0)
+        self._right.setMinimumSize(SERVER_MIN_W if side_by_side else 0,
+                                   few if self.arrangement == "stacked" else 0)
+        self._top.setMinimumHeight(0 if self.arrangement == "single" else few)
+        self._bottom.setMinimumWidth(320 if self.arrangement == "low" else 0)
+
+    def _show_parts(self) -> None:
+        """All three, or in a small window the one its tab picks."""
+        single = self.arrangement == "single"
+        self.tabs.setVisible(single)
+        part = self.tabs.current() if single else ""
+        self._left.setVisible(part in ("", "local"))
+        self._right.setVisible(part in ("", "server"))
+        self._top.setVisible(part != "transfers")
+        self._bottom.setVisible(part in ("", "transfers"))
+
+    def _show_part(self, key: str) -> None:
+        """Bring a part into view where only one is shown."""
+        self.tabs.set_current(key)
+        if self.arrangement == "single":
+            self._show_parts()
 
     def _initial_split(self) -> None:
-        """Until the person moves it: an empty Transfers list is kept about
-        two rows tall, so the panes get the room; once it has something in
-        it, it gets about a third of the height."""
-        self._transfers_small = None
+        """Until the person moves it, Transfers is as tall as what is in it:
+        its title and one line while empty, then a row more for each transfer,
+        up to TRANSFERS_SHARE of the height.  It grows but never shrinks under
+        the pointer as transfers are cleared, until it is empty again."""
+        self._transfers_rows = -1
         self._size_transfers()
 
     def _transfers_height_small(self) -> int:
@@ -2516,37 +2606,63 @@ class MainWindow(QMainWindow):
         return max(self._bottom.minimumHeight(), self._bottom.minimumSizeHint().height())
 
     def _size_transfers(self) -> None:
-        if self._split_moved:
+        if self._was_moved("split"):
             return
-        small = not self.manager.jobs
-        if small == self._transfers_small:
+        jobs = len(self.manager.jobs)
+        rows = max(TRANSFERS_ROWS, jobs, self._transfers_rows or 0) if jobs else 0
+        if rows == self._transfers_rows:
             return
-        self._transfers_small = small
-        total = sum(self.split.sizes()) or max(self.split.height(), 600)
-        low = self._transfers_height_small() if small else round(total * TRANSFERS_SHARE)
-        low = min(low, total - self.split.widget(0).minimumHeight())
+        self._transfers_rows = rows
+        across = self.arrangement == "low"
+        total = sum(self.split.sizes()) or max(
+            self.split.width() if across else self.split.height(), 600)
+        share = round(total * TRANSFERS_SHARE)
+        # +1 row: the column titles
+        fits = self._transfers_height_small() + ((rows + 1) * theme.list_row_height()
+                                                 if rows else 0)
+        follow = across or fits >= share
+        low = share if follow else fits
         self.split.setSizes([total - low, low])
-        # A taller window gives the panes the extra height while the list is
-        # empty; afterwards both grow in their shares.
-        self.split.setStretchFactor(0, 1 if small else 16)
-        self.split.setStretchFactor(1, 0 if small else 9)
+        self._stretch_split(follow)
+
+    def _stretch_split(self, follow: bool) -> None:
+        """A taller window gives both parts their share of the extra height
+        (follow), or all of it to the panes: Transfers fits as it is."""
+        share = round(100 * TRANSFERS_SHARE)
+        self.split.setStretchFactor(0, 100 - share if follow else 1)
+        self.split.setStretchFactor(1, share if follow else 0)
 
     def _on_transfers_changed(self, *_args) -> None:
-        if not self._split_moved and self._transfers_small is not None:
+        self.tabs.set_transfers(self._jobs_running())
+        if self._transfers_rows is not None:
             self._size_transfers()
 
+    # Only the usual arrangement's shares are the person's choice to remember
+    # between runs; the others keep theirs until the app closes.
     def _on_split_moved(self, *_args) -> None:
-        self._split_moved = True
-        self.split.setStretchFactor(0, 16)
-        self.split.setStretchFactor(1, 9)
+        self._transfers_rows = None             # theirs from here on
+        self._stretch_split(True)
+        if self.arrangement == "wide":
+            self._split_moved = True
+        else:
+            self._moved_elsewhere.add((self.arrangement, "split"))
 
     def _on_panes_moved(self, *_args) -> None:
-        self._panes_moved = True
+        if self.arrangement == "wide":
+            self._panes_moved = True
+        else:
+            self._moved_elsewhere.add((self.arrangement, "panes"))
 
     def _initial_panes(self) -> None:
         """Until the person moves it: the server pane gets SERVER_SHARE of the
         width (it has the folder tree beside its list); "This computer"
-        keeps at least its minimum."""
+        keeps at least its minimum.  Above each other they share evenly."""
+        if self._was_moved("panes"):
+            return
+        if self.arrangement == "stacked":
+            half = max(1, self.panes.height() // 2)
+            self.panes.setSizes([half, half])
+            return
         total = max(self.panes.width() - self.panes.handleWidth(),
                     self._left.minimumWidth() + self._right.minimumWidth())
         left = max(self._left.minimumWidth(), round(total * (1 - SERVER_SHARE)))
@@ -2619,8 +2735,9 @@ class MainWindow(QMainWindow):
         try:
             s = self.settings
             s.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
-            s.splitter_state = self._encoded(self.split)
-            s.pane_split = self._encoded(self.panes)
+            panes, split = (self._shares.get("wide", ("", "")) if self.arrangement != "wide"
+                            else (self._encoded(self.panes), self._encoded(self.split)))
+            s.splitter_state, s.pane_split = split, panes
             s.splitter_moved = self._split_moved
             s.pane_split_moved = self._panes_moved
             s.file_columns = self.browser.table.column_state()

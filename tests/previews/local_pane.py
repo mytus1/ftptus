@@ -350,19 +350,18 @@ def run_basic_checks() -> None:
     check("breadcrumbs are the real path", pane._loc.crumbs.chip_texts() == ["/", "home", "user",
                                                                               "Downloads"],
           str(pane._loc.crumbs.chip_texts()))
-    check("free space of the folder's drive", pane.free_label.text() == "21.4 GB free",
+    check("free space of the folder's drive", pane.free_label.fullText() == "21.4 GB free",
           pane.free_label.text())
-    fl, pb = pane.free_label, pane.places_button
-    fl_box = QRect(fl.mapTo(pane, QPoint(0, 0)), fl.size())
-    pb_box = QRect(pb.mapTo(pane, QPoint(0, 0)), pb.size())
-    up_y = pane.action_bar.upload_button.mapTo(pane, QPoint(0, 0)).y()
-    check("…said beside the places button, in this pane's title row (never by Upload)",
-          fl.isVisible() and fl_box.right() < pb_box.left() and pb_box.left() - fl_box.right() <= 16
-          and abs(fl_box.center().y() - pb_box.center().y()) <= 3 and fl_box.bottom() < up_y,
-          f"{fl_box} {pb_box} upload y={up_y}")
+    fl, up = pane.free_label, pane.action_bar.upload_button
+    check("…said at the start of this pane's status row, well away from Upload",
+          fl.isVisible() and fl.x() <= 12 and up.x() - fl.geometry().right() >= 40,
+          f"{fl.geometry()} upload {up.geometry()}")
+    check("…and with the places button, for a screen reader",
+          "21.4 GB free" in pane.places_button.accessibleDescription(),
+          pane.places_button.accessibleDescription())
     check("…and its tooltip says where", "Space left on" in fl.toolTip(), fl.toolTip())
     check("the folder is watched", pane.watched() == [backend.real(DL)], str(pane.watched()))
-    check("pane identity", pane._title.text() == "This computer")
+    check("pane identity", pane.places_button.shown_text() == "This computer")
 
     # hidden files
     pane.table.setFocus()
@@ -695,7 +694,7 @@ def run_state_checks() -> None:
 
     # a removable drive that isn't plugged in, then is again
     go(pane, f"{MEDIA}/TV Shows")
-    check("a drive's folder lists", pane.state() == "list" and pane.free_label.text() == "726 GB free",
+    check("a drive's folder lists", pane.state() == "list" and pane.free_label.fullText() == "726 GB free",
           pane.free_label.text())
     real_media = backend.real(MEDIA)
     os.rename(real_media, real_media + ".away")
@@ -889,25 +888,28 @@ def run_places_checks() -> None:
         go(pane, folder)
         check(f"places button names the place: {want}", pane.places_button.place_label() == want,
               f"{folder}: {pane.places_button.place_label()!r}")
-        pump(0.05)
         b = pane.places_button
-        room = b.width() - (b.PAD + b.ICON + b.GAP) - b.GAP - b.ARROW - b.PAD
-        check(f"…shown whole, not shortened: {want}",
-              b.fontMetrics().elidedText(b.shown_text(), Qt.ElideMiddle, room) == want,
-              f"room {room} for {b.fontMetrics().horizontalAdvance(want)}")
+        check(f"…in its tooltip and for a screen reader: {want}",
+              want in b.toolTip() and b.accessibleName().endswith(want)
+              and b.accessibleName().startswith("This computer"), b.accessibleName())
     go(pane, "/mnt/storage")
-    # Round 3's compact layout: the button starts the path row
-    pane.set_compact_header(True)
-    pump(0.05)
+    # One row: the button starts the path row, and is its icon when narrow
+    b = pane.places_button
+    room = b.width() - (b.PAD + b.ICON + b.GAP) - b.GAP - b.ARROW - b.PAD
+    check("the pane's name is shown whole", b.shown_text() == "This computer"
+          and b.fontMetrics().horizontalAdvance(b.shown_text()) <= room, f"room {room}")
     bar_y = pane._loc.mapTo(pane, QPoint(0, pane._loc.height() // 2)).y()
     btn_y = pane.places_button.mapTo(pane, QPoint(0, pane.places_button.height() // 2)).y()
-    check("compact header: no header row, places button in the path row",
-          not pane._head_box.isVisible() and abs(bar_y - btn_y) <= 2
+    check("the places button starts the path row", abs(bar_y - btn_y) <= 2
           and pane.places_button.x() < pane._btn_back.mapTo(pane, QPoint(0, 0)).x(), f"{bar_y} {btn_y}")
-    pane.set_compact_header(False)
+    size = pane.size()
+    pane.resize(330, size.height())
     pump(0.05)
-    check("…and back again", pane._head_box.isVisible()
-          and pane.places_button.parentWidget() is pane._head_box)
+    check("narrow: only its icon and arrow, the path gets the room", b.is_compact()
+          and b.width() < 60 and pane._loc.width() >= 120, f"{b.width()} path {pane._loc.width()}")
+    pane.resize(size)
+    pump(0.05)
+    check("…and its name again when there's room", b.shown_text() == "This computer")
     opened = []
     pane.opener = opened.append
     fm = next(a for a in pane.menu_for_empty().actions() if a.text() == "Open in the file manager")
@@ -1695,9 +1697,10 @@ def shots(theme: str, size: tuple[int, int], suffix: str = "") -> list[str]:
     go(pane, DL)
     pane.set_upload_target(TARGET)
     pane.tick(FILM)
-    pane.set_compact_header(True)
-    shot(pane, "compact")
-    pane.set_compact_header(False)
+    whole = pane.size()
+    pane.resize(330, 600)
+    shot(pane, "narrow")
+    pane.resize(whole)
     menu = pane.menu_for_row(row_of(pane, FILM))
     menu.adjustSize()
     path = OUT / f"local-menu-{tag}.png"
