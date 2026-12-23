@@ -13,8 +13,8 @@ logs and personal information out of public issues.
 
 Once a private channel is agreed, include the version, platform and
 steps to reproduce with fictional data. For a development build include
-the source commit if known. The [first review builds](docs/review.md#build-history)
-share the published version number.
+the source commit if known. Some
+[older test builds](docs/review.md#build-history) call themselves 1.1.1.
 
 Bugs that aren't security problems go in the
 [issue tracker](https://github.com/mytus1/ftptus/issues).
@@ -27,8 +27,8 @@ in detail. In short:
 - **Passwords never appear on a command line**, where other users could
   read them with `ps`. lftp gets its commands, password included, on its
   standard input, and those commands are never written to disk.
-- **Remember on this computer** starts unchecked in 1.2.0.
-  Published 1.1.1 selects it by default when a password store is available.
+- **Remember on this computer** starts unchecked. Up to 1.1.1 it
+  started ticked when a password store was available.
   FTPtus saves a password only after successful sign-in with the option
   selected. Linux uses a Secret Service keyring through `secret-tool`.
   macOS uses the Keychain. Saved passwords remain available after updating.

@@ -156,7 +156,7 @@ vercmp 1:1.2.0rc1-1 1:1.2.0-1
 
 Keep stable download links in the README and guide during candidate testing.
 For an approved stable release, check the final asset names in both docs
-before building. Remove the next-version notices from both documents.
+before building.
 GitHub has replaced the Arch filename's `1:` with `1.`.
 Publish both platforms from the same verified commit. Use an annotated
 `vX.Y.Z` tag, attach both installers and include install instructions and

@@ -40,9 +40,9 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="1.2.0~rc1" date="2026-12-22" type="development">
+    <release version="1.2.0" date="2026-12-23">
       <description>
-        <p>A release candidate for 1.2.0. Switch servers from the keyboard, see where an upload or download will go, open the window while unfinished downloads are still being measured, and use larger text and screen readers more comfortably.</p>
+        <p>A denser window that shows about twice as many files and fits any shape down to 340×300, Settings as one short form, and many fixes: a download can no longer finish with wrong data, an upload never replaces a file without asking, and only the server key you are shown is trusted.</p>
       </description>
     </release>
     <release version="1.1.1" date="2026-12-19">

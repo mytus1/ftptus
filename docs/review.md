@@ -2,12 +2,10 @@
 
 ## Resume here
 
-**Work on `main`.** It is the only branch and holds everything since the
-published `v1.1.1`: both desktop review passes (`fa141b2`), the fixes from
-the [whole-project review](#whole-project-review) (`1aa570c`) and the
-[compact interface](#compact-interface). The app calls itself
-`1.2.0-rc.1`, which has not been released. The `v1.1.1` tag keeps the
-released code.
+**Work on `main`.** It is the only branch. **1.2.0** was released on
+2026-12-23 from the `v1.2.0` tag. It has both desktop review passes
+(`fa141b2`), the fixes from the [whole-project review](#whole-project-review)
+(`1aa570c`) and the [compact interface](#compact-interface).
 
 On another machine, start with a fresh checkout.
 
@@ -30,18 +28,12 @@ stay on the build machine. Rebuild from source in a clean checkout.
 
 ### Next work
 
-1. **Build the first candidate** from a commit that contains the
-   [compact interface](#compact-interface), never from `329c583`. The app reports `1.2.0-rc.1`. The Arch
-   package and Mac bundle use `1.2.0rc1`, as the
-   [versioning checklist](../CONTRIBUTING.md#versioning-review-builds)
-   describes. Set the AppStream date to the tag day, commit, then build
-   both packages from a clean checkout of that commit. A trial Arch build
-   of `1aa570c` succeeded, but no candidate has been tagged or published.
-   Read the whole README before tagging.
-2. **Test the resulting packages** on Linux and Apple Silicon. Record the
-   commit and results beside the [existing checks](#verification-and-limits).
-   The [platform checklist](#what-remains-platform-dependent) distinguishes
-   hardware checks from the Linux archive checks.
+1. **Try 1.2.0 on Apple Silicon.** Its Mac app was built on Linux and has
+   had only archive checks. Follow the
+   [platform checklist](#what-remains-platform-dependent) and record the
+   results beside the [existing checks](#verification-and-limits).
+2. **Collect what people think of the compact window** in everyday use with
+   a real server.
 3. **Watch for the Linux crash** reported once after adding a server and
    connecting. A matching fault was found and fixed: Python could destroy the
    setup window on the connection's thread. There was no traceback, so it
@@ -69,10 +61,11 @@ has the rules that replaced it.
 Settings went from 620×752 with Advanced open to 520×435 with everything
 in view.
 
-Checked on Linux: 1,622 unit tests, 17 skipped; all previews, with
-accessibility at 100%, 150% and 200%; the desktop smoke test; and 142 of 142
-FTP and FTPS checks. The new look has not been seen on a Mac, where the
-Fusion style draws the controls. No package has been built with it.
+Checked on Linux with the 1.2.0 source: 1,622 unit tests, 17 skipped; all
+previews, with accessibility at 100%, 150% and 200%; the desktop smoke test;
+142 of 142 FTP and FTPS checks; 12 of 12 Samba checks; and 2,000 loopback
+transfers. The new look has not been seen on a Mac, where the
+Fusion style draws the controls.
 `tests/previews/main_window.py` takes `--part sizes`, `--part shapes` or
 `--part work`, so its parts can run at the same time.
 
@@ -94,14 +87,14 @@ check these from a checkout of `fa141b2`: run
 [build instructions](../CONTRIBUTING.md#building-and-checking-packages)
 in a fresh checkout. The source and tests are all tracked in Git.
 
-The first release candidate is **1.2.0-rc.1**. The existing
+The source called itself `1.2.0-rc.1` from `329c583` until the release. No
+candidate was published. The existing
 installers retain their original labels. On the original review machine,
 `packaging/arch/ftptus-1:1.1.1-1-any.pkg.tar.zst` was accidentally rebuilt
 from `972f486` on 2026-12-22. It was renamed to
 `ftptus-1:1.1.1-1-any.REVIEW-972f486-not-stable.pkg.tar.zst`. Use the
 GitHub release asset as the stable 1.1.1 package. `build.sh` now rejects
-unknown options. The stable **1.2.0** release
-is pending the [remaining platform checks](#what-remains-platform-dependent).
+unknown options.
 
 ## Findings and decisions
 
@@ -283,7 +276,7 @@ account was used.
 ## What remains platform-dependent
 
 - **Apple Silicon** — Run the [native checklist](macos-port.md#native-checks)
-  against the actual candidate. The review archive was built on Linux
+  against the 1.2.0 app. Its archive was built on Linux
   with individual binary signatures. Whole-bundle signing and native
   behavior remain unverified for this revision.
 - **Linux** — Listen to connection alerts and navigate both file lists

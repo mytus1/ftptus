@@ -1,12 +1,6 @@
 # Changelog
 
-## 1.2.0-rc.1 (release candidate, not yet published)
-
-The first candidate for 1.2.0. About and `ftptus --version` show
-`1.2.0-rc.1`. The Arch package (`1:1.2.0rc1-1`) and the Mac app's bundle
-version use `1.2.0rc1`, which sorts after 1.1.1 and before 1.2.0. The
-earlier desktop review builds still report `1.1.1`. The
-[build history](docs/review.md#build-history) explains how to tell them apart.
+## 1.2.0
 
 - **A denser window.** At 1440×860 each pane shows about twice as many
   files. The app name and pane title rows, the frames and the wide margins

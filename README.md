@@ -25,10 +25,6 @@ downloads come over many connections at once.
   <img src="docs/images/hero-light.svg" width="100%" alt="Pieces of one file travel from the server to this computer over sixteen connections at once">
 </picture>
 
-> **Next version** · These screenshots and instructions show the coming
-> 1.2.0. The download below is 1.1.1, the current release: see
-> the [published 1.1.1 guide](https://github.com/mytus1/ftptus/blob/v1.1.1/docs/guide.md).
-
 ## Why it exists
 
 Your internet can be fast and one download can still crawl. A distant
@@ -231,14 +227,14 @@ problem, see [SECURITY.md](SECURITY.md).
 
 ## Install
 
-Download **FTPtus 1.1.1** for Linux or macOS from the
+Download **FTPtus 1.2.0** for Linux or macOS from the
 [Releases page](https://github.com/mytus1/ftptus/releases/latest).
 
-**Arch Linux or CachyOS:** download `ftptus-1.1.1.1-1-any.pkg.tar.zst`, then
+**Arch Linux or CachyOS:** download `ftptus-1.1.2.0-1-any.pkg.tar.zst`, then
 install it (here from your Downloads folder):
 
 ```bash
-sudo pacman -U ~/Downloads/ftptus-1.1.1.1-1-any.pkg.tar.zst
+sudo pacman -U ~/Downloads/ftptus-1.1.2.0-1-any.pkg.tar.zst
 ```
 
 Open **FTPtus** from your app launcher. Everything it needs comes from the
@@ -248,7 +244,7 @@ the package yourself from this repository.
 
 **macOS** on Apple Silicon requires macOS 15 or newer for the bundled lftp.
 On macOS 14, install a compatible local lftp. Download
-`FTPtus-1.1.1-macOS-arm64.zip`, double-click it and move **FTPtus** to
+`FTPtus-1.2.0-macOS-arm64.zip`, double-click it and move **FTPtus** to
 Applications. It isn't from the App Store or signed by Apple, so macOS
 refuses it the first time: go to **System Settings › Privacy & Security**
 and click **Open Anyway**. The guide's [macOS section](docs/guide.md#macos)

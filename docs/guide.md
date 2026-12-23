@@ -1,7 +1,6 @@
 # The FTPtus guide
 
-This guide describes the coming 1.2.0. For the current release,
-see the [1.1.1 guide](https://github.com/mytus1/ftptus/blob/v1.1.1/docs/guide.md).
+This guide describes FTPtus 1.2.0.
 The [README](../README.md) gives a short overview.
 
 FTPtus is a file transfer program for Linux and Apple Silicon Macs that
@@ -33,19 +32,18 @@ a distant server isn't held to the speed of one connection.
 
 **Arch Linux or CachyOS:** download the package from the
 [Releases page](https://github.com/mytus1/ftptus/releases/latest)
-(`ftptus-1.1.1.1-1-any.pkg.tar.zst` for 1.1.1; GitHub writes the `1:` of
-`ftptus-1:1.1.1-1` as `1.`) and install it:
+(`ftptus-1.1.2.0-1-any.pkg.tar.zst` for 1.2.0; GitHub writes the `1:` of
+`ftptus-1:1.2.0-1` as `1.`) and install it:
 
 ```bash
-sudo pacman -U ~/Downloads/ftptus-1.1.1.1-1-any.pkg.tar.zst
+sudo pacman -U ~/Downloads/ftptus-1.1.2.0-1-any.pkg.tar.zst
 ```
 
 **macOS:** see [macOS](#macos).
 
 **Building it yourself.** On Arch or CachyOS, build the package from a copy
-of this repository and install it. This builds the latest code, currently
-the 1.2.0 release candidate. For the released version, run
-`git checkout v1.1.1` in the copy before building.
+of this repository and install it. This builds the latest code. For the
+released version, run `git checkout v1.2.0` in the copy before building.
 
 ```bash
 sudo pacman -S --needed base-devel git pacman-contrib python-build python-installer python-setuptools python-wheel python-pyftpdlib python-pyopenssl namcap
@@ -155,10 +153,9 @@ installing the package, or the launcher keeps starting the checkout.
      can trust the new one or not.
 
 4. **Remembering the password.** When a password is asked for, **Remember
-   on this computer** starts unchecked in 1.2.0. Published
-   1.1.1 selects it when a password store is available. Leave it ticked
-   only if you want to save the password. Previously saved passwords
-   still work.
+   on this computer** starts unchecked. Tick it only if you want to save
+   the password. (Up to 1.1.1 it started ticked.) Previously saved
+   passwords still work.
    On Linux this needs `libsecret` (the `secret-tool` program) and a running
    keyring such as KWallet. On a Mac the app uses Keychain.
    A password is only saved once it has worked, and
@@ -1159,13 +1156,14 @@ folder and progress copies). `FTPTUS_HOME` works as on Linux. To see why the
 app doesn't start, run
 `/Applications/FTPtus.app/Contents/MacOS/FTPtus --verbose` in Terminal.
 
-Not tried on a Mac yet: real external drives (exFAT and FAT work on disk
+Not tried on a Mac yet: the new window layout of 1.2.0 (it was tested on
+Linux), real external drives (exFAT and FAT work on disk
 images; a USB stick and an NTFS drive haven't been tried yet), a real
 logout, and macOS's question whether FTPtus may reach devices on your
 local network (answer Allow, or a server on your own network can't be
 reached; change it in **System Settings › Privacy & Security › Local
-Network**). See the [native checklist](macos-port.md#native-checks)
-for checks still needed before 1.2.0.
+Network**). See the [native checklist](macos-port.md#native-checks) for
+the full list.
 
 ## Not in this version
 
