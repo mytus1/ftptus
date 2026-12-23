@@ -7,9 +7,9 @@ On Linux the Mac check stops after checking archive integrity and contents.
 """
 from __future__ import annotations
 
+import _imp
 import argparse
 import csv
-import importlib.util
 import io
 import json
 import os
@@ -39,7 +39,8 @@ def bytecode_matches(code: bytes, source: bytes) -> bool:
     if len(code) < 16:
         return False
     if int.from_bytes(code[4:8], "little") & 1:
-        return code[8:16] == importlib.util.source_hash(source)
+        # The hash depends on the Python that compiled it, not on this one.
+        return code[8:16] == _imp.source_hash(int.from_bytes(code[:4], "little"), source)
     return int.from_bytes(code[12:16], "little") == len(source) & 0xFFFFFFFF
 
 

@@ -66,7 +66,7 @@ from .paths import (
     write_private_file,
 )
 from .paths import SCRIPT_DIR as LEGACY_SCRIPT_DIR
-from . import kiofuse
+from . import kiofuse, progress
 from .places import missing_drive, not_answering
 from .progress import (
     RateMeter,
@@ -275,6 +275,7 @@ _PERSISTED = (
     "parallel", "created_at", "error", "log_path",
     "direction", "local_source", "overwrite",
     "protocol", "host", "port", "user", "note", "target",
+    "one_part",
 )
 
 # How from_dict checks what a saved queue says (the file is the app's own,
@@ -283,7 +284,7 @@ _STR_FIELDS = ("id", "name", "remote_path", "local_name", "destination", "stagin
                "error", "log_path", "direction", "local_source", "protocol", "host", "user",
                "note", "target")
 _COUNT_FIELDS = ("total_bytes", "done_bytes", "segments", "parallel", "port")
-_BOOL_FIELDS = ("is_dir", "use_staging", "overwrite")
+_BOOL_FIELDS = ("is_dir", "use_staging", "overwrite", "one_part")
 
 # Which way a job goes (Job.direction).
 DIRECTIONS = ("download", "upload")
@@ -333,6 +334,9 @@ class Job:
     # (JobManager._owns_target); "staged" for one that ran in the staging
     # folder.  "" = nothing yet, or an older version's job.
     target: str = ""
+    # Downloads: what is there was only ever fetched over one connection, so
+    # each file was written from its start on and has no gaps.
+    one_part: bool = False
 
     # runtime only
     speed: float = 0.0
@@ -1700,17 +1704,19 @@ class BackgroundScan:
     answering can't hold up quitting.  `result` is (scan, read) once `done`,
     or None if it failed."""
 
-    def __init__(self, target: Path, per_file: bool = False) -> None:
+    def __init__(self, target: Path, per_file: bool = False,
+                 last: dict[str, int] | None = None) -> None:
         import threading
         self.target = target
         self.per_file = per_file
+        self.last = last
         self.result = None
         self._done = threading.Event()
         threading.Thread(target=self._run, name="ftptus-scan", daemon=True).start()
 
     def _run(self) -> None:
         try:
-            scan = scan_payload(self.target, self.per_file)
+            scan = scan_payload(self.target, self.per_file, self.last)
             self.result = (scan, read_resume_state(scan.status_files))
         except Exception:  # noqa: BLE001 - a measurement must never stop the app
             log.debug("measuring %s failed", self.target, exc_info=True)
@@ -1807,8 +1813,12 @@ def _remove_partial(path: Path) -> bool:
 
 def _tells_holes(folder: Path) -> bool:
     """Whether the drive at `folder` can say where a file has holes
-    (SEEK_HOLE), found out with a file of the app's own that has one.  Many
-    network shares can't: a file there looks complete up to its length."""
+    (SEEK_HOLE), found out with a file of the app's own that has one, before
+    and after it is flushed.  Many network shares can't: a file there looks
+    complete up to its length.  A Mac's drives can't either: they fill the
+    smaller gaps with zeros (progress.FILLS_GAPS)."""
+    if progress.FILLS_GAPS:
+        return False
     path = folder / f"{_TEMP}holes-{uuid.uuid4().hex[:12]}"
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -1817,6 +1827,9 @@ def _tells_holes(folder: Path) -> bool:
         return False
     try:
         os.pwrite(fd, b"x", 1 << 20)
+        if os.lseek(fd, 0, os.SEEK_HOLE) != 0:
+            return False
+        os.fsync(fd)
         return os.lseek(fd, 0, os.SEEK_HOLE) == 0
     except (OSError, AttributeError):
         return False
@@ -1825,16 +1838,29 @@ def _tells_holes(folder: Path) -> bool:
         _remove_partial(path)
 
 
-def _listed_at(when: str, mtime: float) -> bool:
+def _listed_at(when: str, mtime: float, within: float = 0) -> bool:
     """Is `mtime` the time `when` of a listing (parse_states, in UTC)?  To
-    the minute: many servers list no more than that."""
+    the minute, as many servers list no more than that, or to `within`
+    seconds either way."""
     if len(when) < 16:
         return False
     try:
         listed = datetime.datetime.fromisoformat(when).replace(tzinfo=datetime.UTC).timestamp()
     except ValueError:
         return False
-    return -1 <= mtime - listed < 61
+    return abs(mtime - listed) < within or -1 <= mtime - listed < 61
+
+
+def _finished_time(when: str, mtime: float, added: float) -> bool:
+    """Is `mtime` the server's time `when` for the file, which lftp gives it
+    only once it is complete?  Until then it is when the file was last
+    written to, so never before the download was `added`; a file put on the
+    server a moment earlier could otherwise pass for finished.  Many servers
+    list only the date of an older file, which lftp takes as noon."""
+    if mtime >= added - 2:
+        return False
+    return _listed_at(when, mtime) or (
+        when.endswith(" 12:00:00") and _listed_at(when, mtime, 36 * 3600))
 
 
 def repair_resume_state(payload: Path, backup_dir: Path) -> int:
@@ -1857,6 +1883,12 @@ def repair_resume_state(payload: Path, backup_dir: Path) -> int:
         except OSError as exc:
             log.warning("not restoring resume state %r: %s", str(base.joinpath(*rel)), exc)
     return repaired
+
+
+def _has_data(payload: Path) -> bool:
+    """Is anything of the download `payload` (a file or a folder) there?"""
+    files = _regular_files(payload) if _is_real_dir(payload) else [payload]
+    return any(st is not None and st.st_size > 0 for st in map(_lstat, files))
 
 
 def _has_hole(path: Path, st: os.stat_result) -> bool:
@@ -3163,7 +3195,8 @@ class JobManager(QObject):
         One that is no longer the same on the server (`now`, against the
         listing its download started with: size and time, or the size alone
         when that is all there is), and one that may have holes on a drive
-        that can't say (_tells_holes).  Returns how many were removed; raises
+        that can't say (_tells_holes), unless it was fetched over one
+        connection (Job.one_part).  Returns how many were removed; raises
         OSError when one can't be."""
         payload = job.staged_payload
         before = _read_states(job.contents_path, job.remote_path)
@@ -3196,8 +3229,8 @@ class JobManager(QObject):
                 same = begun == size or st.st_size == size \
                     or (not job.is_dir and 0 < job.total_bytes == size)
             same = same and size >= 0 and begun in (None, size)
-            if same and begun is None and not (st.st_size == size
-                                               and _listed_at(when, st.st_mtime)):
+            finished = st.st_size == size and _finished_time(when, st.st_mtime, job.created_at)
+            if same and begun is None and not finished and not job.one_part:
                 if tells is None:
                     tells = _tells_holes(job.work_dir)
                 same = tells
@@ -3380,6 +3413,7 @@ class JobManager(QObject):
 
     def _start_download(self, job: Job) -> None:
         """Start lftp on the download itself (after the listing, if any)."""
+        job.one_part = job.segments == 1 and (job.one_part or not _has_data(job.staged_payload))
         problem = self._make_target(job)
         if problem:
             self._fail(job, problem)
@@ -3859,9 +3893,16 @@ class JobManager(QObject):
             if running.target == target:
                 got = running.result
         if job.id not in self._scans and now >= self._next_scan.get(job.id, 0.0):
-            self._scans[job.id] = BackgroundScan(target, per_file=job.is_dir)
+            self._scans[job.id] = BackgroundScan(target, job.is_dir, self._last_measured(job))
             self._next_scan[job.id] = now + BIG_TREE_SCAN_S
         return got
+
+    @staticmethod
+    def _last_measured(job: Job) -> dict[str, int] | None:
+        """scan_payload's `last` for a running download."""
+        if job.segments == 1:
+            return None
+        return dict(job.file_done) if job.is_dir else {"": job.done_bytes}
 
     def _file_speeds(self, job: Job, per_file: dict[str, int], busy: set[str],
                      now: float) -> dict[str, float]:
@@ -3914,7 +3955,7 @@ class JobManager(QObject):
                 if got is not None:
                     scan, read = got
             elif now >= self._next_scan.get(job.id, 0.0):
-                scan = scan_payload(target, per_file=job.is_dir)
+                scan = scan_payload(target, job.is_dir, self._last_measured(job))
                 slow = scan.files > BIG_TREE_FILES
                 self._next_scan[job.id] = now + (BIG_TREE_SCAN_S if slow else 0.0)
             if scan is not None:

@@ -257,12 +257,13 @@ class NextToStartTest(StartTestCase):
         q = self.queue("abc")
         self.manager._start_due()
         self.assertEqual(self.started(), ["a"])
+        launched = self.popen.call_count           # on a Mac its helper process too
         with mock.patch.object(self.manager, "_kill") as kill:
             self.manager.move([q["a"].id], "bottom")
             self.manager._start_due()
         kill.assert_not_called()
         self.assertEqual(self.started(), ["a"])            # still the only one (limit 1)
-        self.assertEqual(self.popen.call_count, 1)
+        self.assertEqual(self.popen.call_count, launched)
 
 
 class UploadOrderTest(UploadTestCase):

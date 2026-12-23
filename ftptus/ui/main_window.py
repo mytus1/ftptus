@@ -819,11 +819,7 @@ class MainWindow(QMainWindow):
         self.banner.hide()
         self.banner_retry = SecondaryButton("Try again")
         self.banner_second = SecondaryButton("Settings")
-        row = QHBoxLayout()
-        row.setSpacing(XS)
-        row.addWidget(self.banner_retry)
-        row.addWidget(self.banner_second)
-        self.banner.layout().addLayout(row)
+        self.banner.add_buttons(self.banner_retry, self.banner_second)
         self._banner_second_action = self._edit_settings
 
         # A gentle, dismissible tip (key sign-in), never a pop-up.
@@ -831,11 +827,7 @@ class MainWindow(QMainWindow):
         self.tip.hide()
         self.tip_show = SecondaryButton("Show me how")
         self.tip_dismiss = SecondaryButton("Not now")
-        tip_row = QHBoxLayout()
-        tip_row.setSpacing(S)
-        tip_row.addWidget(self.tip_show)
-        tip_row.addWidget(self.tip_dismiss)
-        self.tip.layout().addLayout(tip_row)
+        self.tip.add_buttons(self.tip_show, self.tip_dismiss)
 
         # "This computer" on the left, the server on the right (FileZilla's order).
         self.local_pane = LocalPane(folder=self._initial_local_folder(),

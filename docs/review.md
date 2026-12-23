@@ -28,10 +28,9 @@ stay on the build machine. Rebuild from source in a clean checkout.
 
 ### Next work
 
-1. **Try 1.2.0 on Apple Silicon.** Its Mac app was built on Linux and has
-   had only archive checks. Follow the
-   [platform checklist](#what-remains-platform-dependent) and record the
-   results beside the [existing checks](#verification-and-limits).
+1. **Release 1.2.1.** 1.2.0 can damage a download on a Mac. The
+   [fixes](#mac-test-of-120) are on `main` and have not been run on a Mac.
+   Build the Mac app, run the check described there on a Mac, then release.
 2. **Collect what people think of the compact window** in everyday use with
    a real server.
 3. **Watch for the Linux crash** reported once after adding a server and
@@ -64,10 +63,35 @@ in view.
 Checked on Linux with the 1.2.0 source: 1,622 unit tests, 17 skipped; all
 previews, with accessibility at 100%, 150% and 200%; the desktop smoke test;
 142 of 142 FTP and FTPS checks; 12 of 12 Samba checks; and 2,000 loopback
-transfers. The new look has not been seen on a Mac, where the
-Fusion style draws the controls.
+transfers. The [Mac test](#mac-test-of-120) covered the layout there.
 `tests/previews/main_window.py` takes `--part sizes`, `--part shapes` or
 `--part work`, so its parts can run at the same time.
+
+## Mac test of 1.2.0
+
+The released app was tested on 2026-12-23 on an Apple M1 with macOS 26.6.2.
+The package check, desktop smoke test, 2,000 loopback transfers, menus,
+shortcuts and 11 window sizes passed. It found:
+
+| Finding | Change |
+| --- | --- |
+| A single file paused in its first second and resumed ended as Downloaded with zeros in it: 3 of 3 with the released app. APFS allocates gaps under 16 MiB when a file is flushed, so neither the block count nor `SEEK_HOLE` shows the missing parts. | On a Mac (`progress.FILLS_GAPS`) a partial file without lftp's status is carried on only if it came over one connection (`Job.one_part`) or carries the server's time from before the download was added (`_finished_time`). |
+| Progress and speed were wrong below about 256 MiB, for the same reason. | On a Mac they come from lftp's status file, which it saves about once a second. |
+| A connection problem was cut off at 340×300. | Its buttons go under the text when narrow. |
+| Settings clipped a letter and underlined access keys. | A little more room, and no underlines on a Mac. |
+| 103 of the 106 unit failures were the tests' own: `/home` belongs to the automounter on a Mac. | The tests leave automounts out of the table. |
+
+The damage was reproduced on Linux with real lftp by filling the gaps after
+the pause: 15 of 15 files damaged without the fix, 15 of 15 intact with it
+(`tests/unit/test_gap_filling.py`). For a folder, lftp saves its status before
+the first byte, so folders were not affected.
+
+**Still to check on a Mac:** pause a single file of 48 to 200 MiB 0.1 to 0.5
+seconds after it starts, resume it and compare the bytes; watch its progress;
+run the unit tests and previews. Not covered by the test: first launch from
+Finder, Keychain, notifications, VoiceOver, Finder drops, shares, external
+drives, sleep and logout. ⌘⌫ in a search box needs a real key press. Six Qt
+frameworks fail `codesign --verify`, although the app runs.
 
 ## Build history
 

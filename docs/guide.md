@@ -1156,8 +1156,7 @@ folder and progress copies). `FTPTUS_HOME` works as on Linux. To see why the
 app doesn't start, run
 `/Applications/FTPtus.app/Contents/MacOS/FTPtus --verbose` in Terminal.
 
-Not tried on a Mac yet: the new window layout of 1.2.0 (it was tested on
-Linux), real external drives (exFAT and FAT work on disk
+Not tried on a Mac yet: real external drives (exFAT and FAT work on disk
 images; a USB stick and an NTFS drive haven't been tried yet), a real
 logout, and macOS's question whether FTPtus may reach devices on your
 local network (answer Allow, or a server on your own network can't be

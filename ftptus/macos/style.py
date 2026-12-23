@@ -44,6 +44,12 @@ class MacStyle(QProxyStyle):
             return
         super().drawPrimitive(element, option, painter, widget)
 
+    def styleHint(self, hint, option=None, widget=None, returnData=None):  # noqa: N802,N803
+        # Mac apps don't underline letters in names; the shortcuts are off there.
+        if hint == QStyle.StyleHint.SH_UnderlineShortcut:
+            return 0
+        return super().styleHint(hint, option, widget, returnData)
+
 
 def make_style() -> QStyle:
     """Fusion, leaving views that draw their own highlight to it."""

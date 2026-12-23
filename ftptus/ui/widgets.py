@@ -11,7 +11,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSplitter,
+    QBoxLayout, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSplitter,
     QSplitterHandle, QStyle, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -282,9 +282,12 @@ class Note(QFrame):
     Plain text unless `rich`; a rich note must html.escape() every value it
     shows (names, paths, error messages)."""
 
+    STACK_UNDER = 560              # narrower than this: buttons under the words
+
     def __init__(self, text: str = "", kind: str = "info",
                  parent: QWidget | None = None, rich: bool = False) -> None:
         super().__init__(parent)
+        self._body: QBoxLayout | None = None         # add_buttons
         lay = QHBoxLayout(self)
         lay.setContentsMargins(M, XS, M, XS)
         lay.setSpacing(S)
@@ -324,6 +327,27 @@ class Note(QFrame):
 
     def set_text(self, text: str) -> None:
         self.text.setText(text)
+
+    def add_buttons(self, *buttons: QPushButton) -> None:
+        """Buttons beside the sentence, or below it in a narrow window."""
+        row = QHBoxLayout()
+        row.setSpacing(XS)
+        for button in buttons:
+            row.addWidget(button)
+        row.addStretch(0)
+        self._body = QBoxLayout(QBoxLayout.LeftToRight)
+        self._body.setSpacing(S)
+        lay = self.layout()
+        lay.removeWidget(self.text)
+        self._body.addWidget(self.text, 1)
+        self._body.addLayout(row)
+        lay.addLayout(self._body, 1)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._body is not None:
+            self._body.setDirection(QBoxLayout.TopToBottom if event.size().width()
+                                    < self.STACK_UNDER else QBoxLayout.LeftToRight)
 
 
 class Toast(Note):

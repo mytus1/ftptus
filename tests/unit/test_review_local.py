@@ -26,7 +26,7 @@ from PySide6.QtWidgets import QApplication
 import ftptus.__main__ as app_main
 from ftptus import config, fsinfo, kiofuse, localfs, places
 from ftptus.config import Settings
-from tests.unit import linux_only
+from tests.unit import IS_LINUX, linux_only
 from tests.unit.test_fsinfo import mountinfo_line
 
 
@@ -575,7 +575,8 @@ class WidgetsInTheirOwnProcess(unittest.TestCase):
             env={**os.environ, CHILD: "1"}, capture_output=True, text=True, timeout=120,
             cwd=Path(__file__).resolve().parents[2])
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertNotIn("skipped", done.stderr)
+        if IS_LINUX:                       # a Mac skips Linux's own
+            self.assertNotIn("skipped", done.stderr)
 
 
 if __name__ == "__main__":

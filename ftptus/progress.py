@@ -4,7 +4,8 @@ Downloads: lftp writes a segmented download at many offsets at once, so
 st_size jumps to the full length almost immediately and is useless as a
 progress signal.  The allocated block count is what grows with real data, so
 that is what we read, clamped to the file length (a finished file allocates a
-little more than its size because of block rounding).
+little more than its size because of block rounding).  Where the drive fills
+the gaps itself (FILLS_GAPS), lftp's own status file says it instead.
 
 Uploads: what lftp has read from the source, less what is still queued on
 its connections (UploadMeter, and the notes above it).
@@ -13,8 +14,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import stat
 import sys
+import time
 from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
@@ -23,6 +26,55 @@ log = logging.getLogger(__name__)
 # it); not part of the payload.
 STATUS_SUFFIX = ".lftp-pget-status"
 _SIDECAR_SUFFIXES = (STATUS_SUFFIX, STATUS_SUFFIX + ".good")
+
+
+# APFS allocates the gaps under 16 MiB that a segmented download leaves
+# between its parts, full of zeros, as soon as the file is flushed (measured
+# on macOS 26).  Neither the block count nor SEEK_HOLE then says which parts
+# have arrived.
+FILLS_GAPS = sys.platform == "darwin"
+# pget's smallest part is 1 MiB, so a shorter file is never written in parts.
+_IN_PARTS_FROM = 2 << 20
+_BEGUN_S = 3.0          # lftp first saves its status after about a second
+
+
+def _status_done(path: str) -> int | None:
+    """Bytes that have arrived, from the lftp status file at `path`.  None
+    without a complete one (lftp's placeholder has no size)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            text = fh.read(64 * 1024).decode("ascii", "replace")
+    except OSError:
+        return None
+    found = re.search(r"^size=(\d+)\s*$", text, re.M)
+    pos = dict(re.findall(r"^(\d+)\.pos=(\d+)\s*$", text, re.M))
+    limit = dict(re.findall(r"^(\d+)\.limit=(\d+)\s*$", text, re.M))
+    if not found or not limit or pos.keys() != limit.keys():
+        return None
+    size = int(found[1])
+    return max(0, size - sum(max(0, int(limit[n]) - int(pos[n])) for n in limit))
+
+
+def _measure(st: os.stat_result, side: str | None, last: int | None) -> int:
+    """Bytes of one file that have arrived.  `side`: its status file, None
+    without one.  `last`: what it was measured at before, while lftp is
+    writing it in parts; it stands while a drive that fills gaps leaves
+    nothing to tell by, in the first moments of a run."""
+    done = _done_from_stat(st)
+    if not FILLS_GAPS or not done:
+        return done
+    if side is not None:
+        arrived = _status_done(side)
+        if arrived is not None:
+            return min(arrived, done)
+        return done if last is None else min(last, done)
+    if last is not None and st.st_size >= _IN_PARTS_FROM \
+            and abs(time.time() - st.st_mtime) < _BEGUN_S:
+        return min(last, done)
+    return done
 
 
 def _done_from_stat(st: os.stat_result) -> int:
@@ -54,7 +106,8 @@ class PayloadScan:
     busy: set[str] = field(default_factory=set)
 
 
-def scan_payload(root: str | os.PathLike, per_file: bool = False) -> PayloadScan:
+def scan_payload(root: str | os.PathLike, per_file: bool = False,
+                 last: dict[str, int] | None = None) -> PayloadScan:
     """One pass over a download: bytes on disk (partially written files
     included) and lftp's status sidecars, which are not counted as payload.
 
@@ -62,6 +115,8 @@ def scan_payload(root: str | os.PathLike, per_file: bool = False) -> PayloadScan
     sidecar next to it.  Links are never followed: a linked folder is not
     entered, a linked file is not counted or listed.  `per_file`: a folder's
     files are also measured one by one (PayloadScan.per_file and busy).
+    `last`, while lftp is writing in parts: what each file was measured at
+    before, by the same paths ("" for a single file).  See _measure.
     """
     scan = PayloadScan()
     try:
@@ -69,22 +124,26 @@ def scan_payload(root: str | os.PathLike, per_file: bool = False) -> PayloadScan
     except OSError:
         st = None
     if st is None or not stat.S_ISDIR(st.st_mode):
-        if st is not None:
-            scan.done_bytes = _done_from_stat(st)
-            scan.files = 1
         side = os.fspath(root) + STATUS_SUFFIX
         try:
             if stat.S_ISREG(os.lstat(side).st_mode):
                 scan.status_files.append(side)
         except OSError:
             pass
+        if st is not None:
+            scan.done_bytes = _measure(st, side if scan.status_files else None,
+                                       None if last is None else last.get("", 0))
+            scan.files = 1
         return scan
 
     stack = [(os.fspath(root), "")]
     while stack:
         folder, inside = stack.pop()
         try:
-            with os.scandir(folder) as entries:
+            with os.scandir(folder) as found:
+                entries = list(found)
+                sides = ({e.name for e in entries if e.name.endswith(STATUS_SUFFIX)}
+                         if FILLS_GAPS else ())
                 for entry in entries:
                     try:
                         if entry.is_dir(follow_symlinks=False):
@@ -96,7 +155,11 @@ def scan_payload(root: str | os.PathLike, per_file: bool = False) -> PayloadScan
                             if per_file:
                                 scan.busy.add(inside + entry.name[:-len(STATUS_SUFFIX)])
                         elif not entry.name.endswith(_SIDECAR_SUFFIXES):
-                            done = _done_from_stat(entry.stat(follow_symlinks=False))
+                            side = entry.name + STATUS_SUFFIX
+                            done = _measure(
+                                entry.stat(follow_symlinks=False),
+                                entry.path + STATUS_SUFFIX if side in sides else None,
+                                None if last is None else last.get(inside + entry.name, 0))
                             scan.done_bytes += done
                             scan.files += 1
                             if per_file:

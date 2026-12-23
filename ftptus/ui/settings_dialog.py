@@ -450,6 +450,7 @@ class SettingsDialog(QDialog):
         The explanation is the tooltip of both and what a screen reader says."""
         name = label(title)
         name.setTextFormat(Qt.PlainText)
+        name.setContentsMargins(0, 0, 2, 0)      # a Mac's font overhangs its own width
         name.setBuddy(control)
         control.setAccessibleName(_plain(title))
         control.setAccessibleDescription(explanation)

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.1 (not released yet)
+
+- **Mac: a download paused in its first second could arrive damaged.** When
+  it was resumed, it could end as Downloaded with the right size and parts of
+  it empty. A Mac's drive fills the gaps between the parts of a file, so the
+  check for missing parts, there since 1.1.1, found none. Such a file now
+  starts again from the beginning. If you paused and resumed a single-file
+  download on a Mac right after it started, download that file again.
+  Folders and Linux aren't affected.
+- **Mac: progress and speed are right for smaller downloads.** They could
+  show 95% after a second and then hardly move.
+- A download over one connection carries on after a pause on Macs and network
+  shares, instead of starting again.
+- In a very narrow window, a connection problem shows its whole text, with
+  the buttons below it.
+- Mac: Settings no longer clips a name or underlines letters.
+
 ## 1.2.0
 
 - **A denser window.** At 1440×860 each pane shows about twice as many

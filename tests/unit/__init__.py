@@ -51,6 +51,15 @@ if not _paths.CONFIG_DIR.is_relative_to(SANDBOX):
         "run this suite in its own process."
     )
 
+# The tests' made-up home is /home/user.  On a Mac /home belongs to the
+# automounter, which never answers for it: taken out of the table here.
+if sys.platform == "darwin":
+    from ftptus.macos import mounts as _mounts  # noqa: E402
+
+    def _without_automounts(table=_mounts.mount_table):
+        return [row for row in table() if row[1] != "autofs"]
+    _mounts.mount_table = _without_automounts
+
 
 # Tests that feed Linux's own interfaces (/proc, mountinfo, secret-tool,
 # notify-send, the XDG trash, Linux wording) run on Linux only; macOS has its

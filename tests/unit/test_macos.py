@@ -597,6 +597,10 @@ class MacStyleTest(unittest.TestCase):
         self.assertEqual(self.style.styleHint(H.SH_ItemView_MovementWithoutUpdatingSelection), 1)
         self.assertEqual(self.style.styleHint(H.SH_ItemView_ArrowKeysNavigateIntoChildren), 1)
 
+    def test_no_underlined_letters(self):
+        from PySide6.QtWidgets import QStyle
+        self.assertEqual(self.style.styleHint(QStyle.StyleHint.SH_UnderlineShortcut), 0)
+
     def test_no_row_backgrounds_for_views_that_draw_their_own_rows(self):
         from PySide6.QtWidgets import QProxyStyle, QStyle
         from ftptus.macos import style

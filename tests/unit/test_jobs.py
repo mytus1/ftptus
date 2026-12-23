@@ -2930,10 +2930,10 @@ class NetworkFilesystemScanTest(StartTestCase):
         threads = []
         real = jobs.scan_payload
 
-        def stuck_share(target, per_file=False):
+        def stuck_share(target, per_file=False, last=None):
             threads.append(threading.current_thread())
             gate.wait(5)                       # the share doesn't answer yet
-            return real(target, per_file)
+            return real(target, per_file, last)
 
         with mock.patch.object(jobs, "scan_payload", side_effect=stuck_share):
             began = time.perf_counter()
@@ -2957,7 +2957,7 @@ class NetworkFilesystemScanTest(StartTestCase):
         gate = threading.Event()
         real = jobs.scan_payload
         with mock.patch.object(jobs, "scan_payload",
-                               side_effect=lambda t: (gate.wait(5), real(t))[1]):
+                               side_effect=lambda *a: (gate.wait(5), real(*a))[1]):
             self.manager._poll_running()
             scan = self.manager._scans[job.id]
             self.popen.return_value.poll.return_value = 1      # lftp stops

@@ -154,7 +154,7 @@ class NeedsStagingTest(unittest.TestCase):
 
 class FreeBytesTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def test_measures_the_nearest_existing_folder(self):
         with mock.patch.object(fsinfo.shutil, "disk_usage",
@@ -184,7 +184,7 @@ class FreeBytesTest(unittest.TestCase):
 
 class ReadOnlyTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def test_reads_the_mount_flag_of_the_nearest_existing_folder(self):
         for flag, want in ((os.ST_RDONLY, True), (0, False), (os.ST_RDONLY | os.ST_NOSUID, True)):

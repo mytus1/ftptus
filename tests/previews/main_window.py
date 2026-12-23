@@ -337,6 +337,18 @@ def shape_checks(theme_name: str) -> None:
         check(f"{tag} no sideways scrolling", not any(
             v.horizontalScrollBar().isVisible() for v in (lp.table, br.table, dl.view)))
         shots.append(snap(w, f"main-shape-{width}x{height}-{theme_name}", settle=0.2))
+        w._show_problem("Couldn't connect", "Check the port in Connection settings, or ask "
+                        "whoever runs the server which one it uses.", "Connection settings")
+        pump(0.15)
+        check(f"{tag} a connection problem can be read and acted on, whole",
+              all(inside(w, x) and x.width() >= x.minimumSizeHint().width()
+                  for x in (w.banner, w.banner_retry, w.banner_second, w.banner.text))
+              and w.banner.text.height() >= w.banner.text.heightForWidth(w.banner.text.width()),
+              f"{w.banner.geometry()} {w.banner_second.geometry()}")
+        shots.append(snap(w, f"main-shape-banner-{width}x{height}-{theme_name}", settle=0.1))
+        w._hide_problem()
+        connect(w)
+        pump(0.1)
     w.resize(1280, SIZES[1280])
     pump(0.25)
     check(f"[{theme_name}] back to its size: the splitters are as they were",

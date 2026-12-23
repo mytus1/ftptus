@@ -122,7 +122,11 @@ def make_app(theme_name: str = "dark") -> QApplication:
     # The style the app uses: Breeze on KDE; on macOS Fusion with the app's
     # small proxy (ftptus/macos/style.py).
     if sys.platform == "darwin":
+        from ftptus.macos import mounts
         from ftptus.macos.style import make_style
+        # The made-up home is /home/user, and a Mac's automounter owns /home.
+        table = mounts.mount_table
+        mounts.mount_table = lambda: [row for row in table() if row[1] != "autofs"]
         app.setStyle(make_style())
     else:
         app.setStyle("breeze")
